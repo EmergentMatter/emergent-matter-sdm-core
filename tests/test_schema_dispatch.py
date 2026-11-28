@@ -230,3 +230,39 @@ def test_the_published_schema_is_not_modified_by_the_rewrite() -> None:
     before = copy.deepcopy(published)
     dispatch_schema(published)
     assert published == before
+
+
+def _with_numpy_floats(node: Any) -> Any:
+    import numpy as np
+
+    if isinstance(node, dict):
+        return {k: _with_numpy_floats(v) for k, v in node.items()}
+    if isinstance(node, list):
+        return [_with_numpy_floats(v) for v in node]
+    return np.float64(node) if type(node) is float else node
+
+
+def test_a_deep_valid_document_holding_numpy_floats_validates_quickly() -> None:
+    doc = _with_numpy_floats(_part_with(_nested(12)))
+    start = time.perf_counter()
+    sdm_io.validate_schema(doc)
+    assert time.perf_counter() - start < 2.0
+
+
+def test_numpy_floats_get_the_same_verdict_as_plain_floats() -> None:
+    good = _part_with(_nested(3))
+    bad = copy.deepcopy(good)
+    bad["materials"][0]["sdf_tree"]["surprise"] = 1
+    for doc, ok in ((good, True), (bad, False)):
+        converted = _with_numpy_floats(doc)
+        if ok:
+            sdm_io.validate_schema(converted)
+        else:
+            with pytest.raises(jsonschema.ValidationError):
+                sdm_io.validate_schema(converted)
+
+
+def test_non_finite_and_tuple_documents_still_reach_the_reference_validator() -> None:
+    assert sdm_io._as_plain_json({"a": float("nan")}) is sdm_io._NOT_JSON
+    assert sdm_io._as_plain_json({"a": (1, 2)}) is sdm_io._NOT_JSON
+    assert sdm_io._as_plain_json({"a": [1.5, True, None, "x"]}) == {"a": [1.5, True, None, "x"]}
