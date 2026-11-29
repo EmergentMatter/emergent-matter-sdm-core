@@ -21,7 +21,7 @@ import pytest
 
 from software_defined_matter import io as sdm_io
 from software_defined_matter.model import KNOWN_SCHEMA_VERSIONS
-from software_defined_matter.schema._dispatch import dispatch_schema
+from software_defined_matter.schema._dispatch import DISPATCHED_DEFS, dispatch_schema
 
 ROOT = Path(__file__).resolve().parent.parent
 CONFORMANCE = ROOT / "src" / "software_defined_matter" / "schema" / "conformance"
@@ -30,10 +30,20 @@ DOCS = (
     + sorted(CONFORMANCE.glob("invalid/*.sdm"))
     + sorted((ROOT / "examples").glob("*.sdm"))
 )
-NODE_TYPES = {
-    "primitive", "op", "transform", "modifier", "deform", "2d_to_3d", "sweep", "extension", "loft",
-    "field", "field_op", "num", "param", "metric", "unop", "binop", "reduce", "dof",
-}  # fmt: skip
+
+
+def _branch_types(version: str) -> set[str]:
+    """Every node ``type`` const in the published schema's dispatched ``oneOf`` definitions."""
+    defs = sdm_io.load_schema(version)["$defs"]
+    return {
+        branch["properties"]["type"]["const"]
+        for name in DISPATCHED_DEFS
+        for branch in defs[name]["oneOf"]
+    }
+
+
+#: Read from the schemas, so a node type added later is mutated too.
+NODE_TYPES = set().union(*(_branch_types(v) for v in KNOWN_SCHEMA_VERSIONS))
 
 
 def _oracle(version: str) -> Any:
@@ -150,7 +160,10 @@ def test_every_known_version_is_rewritten_and_agrees_on_its_conformance_document
     published = sdm_io.load_schema(version)
     rewritten = dispatch_schema(published)
     assert rewritten != published, "the rewrite should apply to every shipped version"
-    assert "oneOf" not in rewritten["$defs"]["sdf"]
+    for name in DISPATCHED_DEFS:
+        # _dispatch_def falls back to the slow oneOf rather than fail; that keeps the verdict
+        # but loses the speedup, so a fallback on any definition fails here.
+        assert "oneOf" not in rewritten["$defs"][name], f"{name} fell back to oneOf in {version}"
     for path in CONFORMANCE.glob(f"*/*_{version}.sdm"):
         doc = _load(path)
         assert _new(version).is_valid(doc) == _oracle(version).is_valid(doc), path.name
