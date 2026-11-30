@@ -66,6 +66,18 @@ def load_schema(version: str | None = None) -> dict[str, Any]:
 
 
 @functools.cache
+def _dispatch_schema_for(version: str) -> dict[str, Any]:
+    """The schema for ``version`` with SDF, field and expression nodes dispatched on ``type``.
+
+    Same contract as :func:`load_schema`, in a form whose validation time is linear in nesting
+    depth when a document is rejected; see ``schema/_dispatch.py``. Callers must not mutate it.
+    """
+    from software_defined_matter.schema._dispatch import dispatch_schema
+
+    return dispatch_schema(load_schema(version))
+
+
+@functools.cache
 def _compiled_schema(version: str) -> Any:
     """``jsonschema-rs``'s compiled validator for ``version``, or ``None`` without the package.
 
@@ -77,7 +89,37 @@ def _compiled_schema(version: str) -> Any:
         import jsonschema_rs
     except ImportError:
         return None
-    return jsonschema_rs.validator_for(load_schema(version))
+    return jsonschema_rs.validator_for(_dispatch_schema_for(version))
+
+
+@functools.cache
+def _reference_validator(version: str) -> Any:
+    """``jsonschema``'s validator for ``version``, with the schema checked once rather than on
+    every call as ``jsonschema.validate`` does."""
+    import jsonschema
+
+    schema = _dispatch_schema_for(version)
+    cls = jsonschema.validators.validator_for(schema)
+    cls.check_schema(schema)
+    return cls(schema)
+
+
+def _first_error(doc: dict[str, Any], version: str) -> Any:
+    """The error to report for a rejected ``doc``, or None when ``jsonschema`` accepts it.
+
+    The deepest error, which names the node that is wrong: the errors above it are only the
+    containers that failed because of it, and the library's own pick (``best_match``) favours
+    those shallower ones. The top-level ``oneOf`` (part or assembly) reports its branches' errors
+    as ``context``, so those are searched too. Ties keep the first reported.
+    """
+
+    def leaves(error: Any) -> list[Any]:
+        return [error, *(leaf for sub in error.context or () for leaf in leaves(sub))]
+
+    errors = [
+        leaf for error in _reference_validator(version).iter_errors(doc) for leaf in leaves(error)
+    ]
+    return max(errors, key=lambda e: len(e.absolute_path), default=None)
 
 
 def _is_plain_json(node: Any) -> bool:
@@ -94,24 +136,82 @@ def _is_plain_json(node: Any) -> bool:
     return t in (str, int, bool) or node is None
 
 
+#: Deepest container nesting a document may have. A real design nests a few dozen levels; the cap
+#: keeps a hostile or runaway document from exhausting the validators' stack.
+MAX_NESTING_DEPTH = 256
+
+
+def _check_nesting_depth(doc: Any) -> None:
+    """Raise ``jsonschema.ValidationError`` when ``doc`` nests containers deeper than
+    :data:`MAX_NESTING_DEPTH`. Iterative, so it cannot hit the recursion limit itself."""
+    import jsonschema
+
+    stack: list[tuple[Any, int]] = [(doc, 1)]
+    while stack:
+        node, depth = stack.pop()
+        if not isinstance(node, (dict, list)):
+            continue
+        if depth > MAX_NESTING_DEPTH:
+            raise jsonschema.ValidationError(
+                f"document nests containers deeper than {MAX_NESTING_DEPTH} levels"
+            )
+        children = node.values() if isinstance(node, dict) else node
+        stack.extend((child, depth + 1) for child in children)
+
+
+def _as_plain_json(node: Any) -> Any:
+    """``node`` as plain JSON (see :func:`_is_plain_json`), or ``_NOT_JSON`` when it cannot be.
+
+    The only conversion is a ``float`` subclass, which in practice is ``numpy.float64`` from a
+    Python build, to a ``float``: ``jsonschema`` treats the two identically, so the verdict
+    cannot change. Anything else JSON cannot carry (a tuple, an array, a numpy integer, NaN,
+    infinity) stays unconvertible and the reference validator decides alone, as before.
+    """
+    t = type(node)
+    if t is dict:
+        out = {}
+        for k, v in node.items():
+            if type(k) is not str or (c := _as_plain_json(v)) is _NOT_JSON:
+                return _NOT_JSON
+            out[k] = c
+        return out
+    if t is list:
+        items = [_as_plain_json(v) for v in node]
+        return _NOT_JSON if any(c is _NOT_JSON for c in items) else items
+    if isinstance(node, float) and t is not bool:
+        return float(node) if math.isfinite(node) else _NOT_JSON
+    return node if t in (str, int, bool) or node is None else _NOT_JSON
+
+
+_NOT_JSON = object()
+
+
 def validate_schema(doc: dict[str, Any]) -> None:
     """Check ``doc`` against the JSON Schema of its declared version.
 
-    The compiled validator decides for a plain-JSON document; when it rejects, ``jsonschema``
-    runs on the same document so the error raised is the reference implementation's
-    ``ValidationError``, with its path and message. A document holding anything JSON cannot
-    carry (numpy scalars from a Python build, NaN, infinity, which Python's jsonschema takes as
-    numbers and sdm-core's semantic checks reject later) goes to ``jsonschema`` alone, as does
-    every document when ``jsonschema-rs`` is not installed.
+    Checked against the schema in its per-type dispatch form (:func:`_dispatch_schema_for`),
+    whose validation time grows linearly with nesting depth, and not deeper than
+    :data:`MAX_NESTING_DEPTH` containers. The compiled validator decides for a plain-JSON
+    document (``numpy.float64`` values are first read as ``float``); when it rejects,
+    ``jsonschema`` runs on the same document so the error raised is the reference
+    implementation's ``ValidationError``, naming the deepest node at fault with its path and
+    message. A document holding anything else JSON cannot carry (NaN, infinity, tuples, numpy
+    integers or arrays, which Python's jsonschema may take as numbers and sdm-core's semantic
+    checks reject later) goes to ``jsonschema`` alone, as does every document when
+    ``jsonschema-rs`` is not installed. That path is exponential in nesting depth even for a
+    valid document, since ``jsonschema`` re-checks every nested node for
+    ``unevaluatedProperties``.
     ``tests/test_schema_validators_agree.py`` holds the two to the same verdict.
     """
-    import jsonschema
-
+    _check_nesting_depth(doc)
     version = _schema_version_for(doc)
-    compiled = _compiled_schema(version) if _is_plain_json(doc) else None
-    if compiled is not None and compiled.is_valid(doc):
+    plain = doc if _is_plain_json(doc) else _as_plain_json(doc)
+    compiled = _compiled_schema(version) if plain is not _NOT_JSON else None
+    if compiled is not None and compiled.is_valid(plain):
         return
-    jsonschema.validate(doc, load_schema(version))
+    error = _first_error(doc, version)
+    if error is not None:
+        raise error
     if compiled is not None:  # the reference accepts a plain-JSON document jsonschema-rs rejected
         warnings.warn(
             "jsonschema-rs rejected a document that jsonschema accepts; the document is accepted. "
