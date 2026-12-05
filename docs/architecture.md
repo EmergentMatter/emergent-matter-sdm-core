@@ -20,6 +20,11 @@ src/software_defined_matter/
   sample.py        # Monte Carlo sampling and propagation over param priors
   process.py       # manufacturing process-profile prior resolution
   audit.py         # gap audits: declared clearance vs measured SDF gap
+  provenance.py    # sources: where a param came from, why a param or a
+                   #   constraint is there (metadata["sources"])
+  validity/        # the validity audit: proves a part's rules over its
+                   #   whole param domain, reports magic numbers, params
+                   #   without a reason and redundant nodes, per tree node
   bbox.py          # numeric bbox tightening
   sdf/             # the SDF runtime: primitives, CSG ops, transforms,
                    #   the tree-to-JAX-closure compiler, analytic bbox
