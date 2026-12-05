@@ -21,7 +21,9 @@ unsupported none        the rule's expression has a node the evaluator cannot en
 
 What it does not claim: that the rule table is complete (unchecked node kinds are listed),
 anything about geometry between nodes (two bodies touching, a wall thinner than a process
-limit), or anything outside the box narrowed by the constraints it could evaluate.
+limit), or anything outside the box narrowed by the hard constraints it could evaluate. A soft
+constraint (one whose source is a process rule or a requirement, ``provenance.SOFT_KINDS``) is
+one a design may cross, so no proof assumes it: the report lists it as not used and says why.
 """
 
 from __future__ import annotations
@@ -29,6 +31,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from software_defined_matter.provenance import SOFT_KINDS, SourceError, constraint_source
 from software_defined_matter.validity import dual
 from software_defined_matter.validity.domain import (
     Domain,
@@ -142,11 +145,27 @@ def _constraint_margin(c: Constraint) -> Margin:
     return Margin(e, c.op in (">", "<"), float(c.tolerance), equality=c.op == "==")
 
 
+def _not_assumed(part: Part, name: str) -> str | None:
+    """Why no proof may assume constraint ``name``, or ``None`` when it is hard. A design may
+    cross a soft one (its source's kind is in ``SOFT_KINDS``). A source that cannot be read
+    cannot say the constraint is hard, so it is not assumed either."""
+    try:
+        source = constraint_source(part, name)
+    except SourceError as exc:
+        return f"its source could not be read, so no proof assumes it: {exc}"
+    if source is not None and source.kind in SOFT_KINDS:
+        return f"soft ({source.kind}): a design may cross it, so no proof assumes it"
+    return None
+
+
 def _usable_constraints(part: Part, domain: Domain) -> tuple[list[tuple[Margin, set[str]]], dict]:
     usable: list[tuple[Margin, set[str]]] = []
     unused: dict[str, str] = {}
     pts = domain.box
     for c in part.constraints:
+        if (why := _not_assumed(part, c.name)) is not None:
+            unused[c.name] = why
+            continue
         try:
             m = _constraint_margin(c)
             names = variables_of(m.expr, domain)

@@ -95,6 +95,42 @@ def test_a_constraint_narrows_the_domain_until_the_rule_is_proven():
     assert _result(report, CAVITY, "children[1]").outcome.n_boxes > 1  # it had to split
 
 
+def _capped(kind: str | None) -> Part:
+    """``x`` in [0, 2], a constraint ``cap: x <= 1`` from a source of ``kind``, and a declared
+    rule ``1.5 - x > 0``, which holds only under the cap."""
+    from software_defined_matter.provenance import Source, set_constraint_source
+
+    part = _part(_sphere(1.0), x=Param("x", 0.5, True, (0.0, 2.0), "mm"))
+    part.constraints = [Constraint("cap", expr_param("x"), "<=", 1.0)]
+    if kind is not None:
+        set_constraint_source(part, "cap", Source(note="the cap", kind=kind))
+    part.metadata["validity"] = [
+        {"name": "room", "expr": sub(1.5, expr_param("x")), "op": ">", "rhs": 0.0}
+    ]
+    return part
+
+
+@pytest.mark.parametrize("kind", ["process", "requirement"])
+def test_a_soft_constraint_does_not_narrow_the_proof(kind):
+    # A design may cross a soft constraint, so a proof that assumed it would not hold for
+    # every design the part allows: at x = 1.8 the margin is -0.3.
+    report = audit_part(_capped(kind))
+    room = _result(report, "room")
+    assert room.status == "violated"
+    assert 1.5 <= room.outcome.witness["x"] <= 2.0
+    assert report.unused_constraints == {
+        "cap": f"soft ({kind}): a design may cross it, so no proof assumes it"
+    }
+    assert f"constraint not used: cap: soft ({kind})" in report.format()
+
+
+@pytest.mark.parametrize("kind", [None, "design"])
+def test_a_hard_constraint_still_narrows_the_proof(kind):
+    report = audit_part(_capped(kind))
+    assert _result(report, "room").status == "proven"
+    assert report.unused_constraints == {}
+
+
 def test_a_constraint_that_reads_a_metric_is_listed_as_unused():
     mass = Constraint("light", expr_metric("mass"), "<=", 10.0)
     report = audit_part(_hollow(constraints=[mass]))

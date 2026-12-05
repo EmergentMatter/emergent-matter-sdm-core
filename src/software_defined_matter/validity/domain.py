@@ -11,9 +11,10 @@ That replacement is the difference from public ``sdf.bbox.build_param_intervals`
 pins a derived param without bounds to its cached value. For a bbox over the nominal
 design that is fine; for a claim about the whole domain it would be unsound.
 
-The part's ``constraints`` narrow the box. Constraints that read a metric cannot be
-evaluated here; they are listed as unused, and every result says the domain it covers is
-the box narrowed by the usable constraints only.
+The part's hard ``constraints`` narrow the box. Constraints that read a metric cannot be
+evaluated here, and a soft one (a process rule or a requirement) a design may cross; both are
+listed as unused, and every result says the domain it covers is the box narrowed by the
+usable constraints only.
 """
 
 from __future__ import annotations
