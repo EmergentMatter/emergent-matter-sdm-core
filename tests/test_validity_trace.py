@@ -66,6 +66,34 @@ def test_a_nonlinear_number_lists_the_fields_it_depends_on():
     assert e.expression == "f(d_angle)"
 
 
+@dataclass(frozen=True)
+class Box:
+    d_w: float = 3.0
+    d_h: float = 4.0
+
+
+def build_area(cfg: Box) -> Part:
+    params = {
+        "w": Param("w", cfg.d_w, True, (2.0, 5.0), "mm"),
+        "h": Param("h", cfg.d_h, True, (2.0, 5.0), "mm"),
+    }
+    kids = [
+        {"type": "primitive", "kind": "sphere", "params": {"r": cfg.d_w * cfg.d_h}},
+        {"type": "primitive", "kind": "sphere", "params": {"r": cfg.d_w + 2.0 * cfg.d_h}},
+    ]
+    tree = {"type": "op", "op": "union", "children": kids}
+    return Part("box", params, [MaterialRegion(1, "body", tree)])  # fmt: skip
+
+
+def test_a_product_of_fields_is_nonlinear_not_a_sum():
+    # w*h is linear in each field on its own; only the joint nudge shows the cross-term
+    report = trace_numbers(build_area, Box())
+    area = _by_value(report, 12.0)
+    assert area.kind == "nonlinear"
+    assert area.fix(report.declared) == "an expression or node computing it from w, h"
+    assert _by_value(report, 11.0).expression == "d_w + 2*d_h"
+
+
 def test_a_constant_of_the_builders_code_is_found_by_name_and_line():
     e = _by_value(trace_numbers(build, Config()), 0.2)
     assert e.kind == "constant"

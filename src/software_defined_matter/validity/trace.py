@@ -4,15 +4,19 @@ A number typed into a tree has lost its name. Matching its value against the par
 (0.2 might be ``fin / 2`` or an unrelated 0.2). This asks the builder instead: every float
 field of its config is nudged up and down on its own, the part is rebuilt, and each number's
 change is measured (central difference). A number that moves with ``d_plate`` at slope 0.5
-and nothing else, with nothing left over, *is* ``0.5 * d_plate``. One that moves with no field
+and nothing else, with nothing left over, *is* ``0.5 * d_plate``. A number that moves with
+several fields is checked once more against a build with all of them nudged together, so a
+cross-term (``d_w * d_h`` is linear in each field on its own) is caught rather than written as
+a sum. One that moves with no field
 is a constant of the builder's code, and the builder's module is searched for a named constant
 or a literal of that value, so the report can give its name, line and comment.
 
 Each traced number gets one of these explanations:
 
 ============ ======================================================================================
-expression   a linear combination of config fields, checked for linearity both ways; written as
-             the expression the graph should carry (``0.5*d_plate``)
+expression   a linear combination of config fields, checked for linearity both ways and, for
+             several fields, against the joint nudge; written as the expression the graph
+             should carry (``0.5*d_plate``)
 nonlinear    it moves with fields but not linearly: the builder computes it (a spline, a
              trigonometric placement); the fields it depends on are listed
 constant     it moves with nothing: a constant in the builder's code, with its name and source
@@ -24,7 +28,9 @@ int value in a ``d_`` field (a length that happens to be whole). What it cannot 
 (a count) changes the tree's shape, so it is not nudged and is listed instead; an array field
 and a nudge the config or the build refuses on both sides (a value at the bound its
 ``__post_init__`` checks) are listed with why; a nudge refused on one side only uses the other
-side's slope. A constant that sits in another module than the builder's is reported without a
+side's slope. When the joint nudge is refused both ways or changes the tree's shape, a number
+that moves with several fields cannot be confirmed linear and is reported nonlinear. A
+constant that sits in another module than the builder's is reported without a
 source line. Matches against the source are by value, so they are candidates.
 """
 
@@ -273,6 +279,7 @@ def _classify(
     values: dict[str, float],
     names: dict[float, list[str]],
     lines: dict[float, list[str]],
+    cross: bool = False,
 ) -> Explained:
     if not per_field:
         key = round(v0, 12)
@@ -283,7 +290,7 @@ def _classify(
         abs(u - d) <= D_LINEAR_TOL * max(1.0, abs(u), abs(d)) for u, d in per_field.values()
     )
     slopes = {f: (u + d) / 2 for f, (u, d) in per_field.items()}
-    if not linear:
+    if not linear or cross:
         return Explained(path, v0, "nonlinear", slopes=slopes)
     offset = v0 - sum(s * values[f] for f, s in slopes.items())
     return Explained(path, v0, "expression", slopes=slopes, offset=offset)
@@ -299,7 +306,7 @@ def trace_numbers(
     """Explain every number of ``build(config)`` (or just ``paths``) through its config.
 
     ``build`` returns a ``Part`` or a tuple whose first item is one; ``config`` is a dataclass.
-    Costs two builds per float field.
+    Costs two builds per float field, and one or two more when a number moves with several.
     """
     if not dataclasses.is_dataclass(config) or isinstance(config, type):
         raise TypeError(
@@ -313,7 +320,11 @@ def trace_numbers(
     nudged, topology = _nudge_all(build, config, knobs, base, rel_step, moved, why)
     values = {k.label: k.value for k in knobs}
     names, lines = _source_matches(build)
-    numbers = {p: _classify(p, base[p], moved[p], values, names, lines) for p in sorted(wanted)}
+    cross = _cross_terms(build, config, knobs, nudged, base, rel_step, moved)
+    numbers = {
+        p: _classify(p, base[p], moved[p], values, names, lines, cross=p in cross)
+        for p in sorted(wanted)
+    }
     declared = _declared(knobs, counts, base_part.params)
     return TraceReport(numbers, nudged, topology, counts + list(why), declared, why)
 
@@ -342,6 +353,46 @@ def _nudge_all(
                 if p in moved:
                     moved[p][knob.label] = s
     return nudged, topology
+
+
+def _cross_terms(
+    build: Callable[[Any], Any],
+    config: Any,
+    knobs: list[_Knob],
+    nudged: list[str],
+    base: dict[str, float],
+    rel_step: float,
+    moved: dict[str, dict[str, tuple[float, float]]],
+) -> set[str]:
+    """The numbers moving with several fields whose per-field linear fit misses a build with
+    every nudged knob moved at once (a cross-term such as ``d_w * d_h``). When that build is
+    refused both ways or changes the tree's shape, every such number counts: none is confirmed."""
+    multi = {p for p, s in moved.items() if len(s) > 1}
+    if not multi:
+        return set()
+    ks = [k for k in knobs if k.label in nudged]
+    for sign in (1.0, -1.0):
+        steps = {k.label: sign * rel_step * max(abs(k.value), 1.0) for k in ks}
+
+        def make(steps: dict[str, float] = steps) -> Any:
+            cfg = config
+            for k in ks:
+                cfg = k.nudged(cfg, k.value + steps[k.label])
+            return cfg
+
+        got = _numbers_or_why(build, make)
+        if isinstance(got, str):
+            continue
+        if got.keys() != base.keys():
+            return multi
+        out = set()
+        for p in multi:
+            terms = [(u + d) / 2 * steps[f] for f, (u, d) in moved[p].items()]
+            scale = max(max(abs(steps[f]) for f in moved[p]), sum(abs(t) for t in terms))
+            if abs(got[p] - base[p] - sum(terms)) > D_LINEAR_TOL * scale:
+                out.add(p)
+        return out
+    return multi
 
 
 def _declared(knobs: list[_Knob], counts: list[str], params: Any) -> dict[str, str]:
