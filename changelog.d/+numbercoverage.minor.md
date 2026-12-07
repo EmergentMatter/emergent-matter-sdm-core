@@ -1,1 +1,0 @@
-New number coverage check (`validity.coverage.number_coverage`): every number in a part's graph is classified as a param ref, a named constant, a neutral 0 or ±1, a math constant in an expression, or a magic number, and the magic numbers are reported by place and value. The live viewer shows it.

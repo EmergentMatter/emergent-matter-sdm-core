@@ -2,6 +2,19 @@
 
 <!-- towncrier release notes start -->
 
+## 1.5.0 (2026-12-07)
+
+### Minor
+
+- New `validity.tree.audit_tree(part)`: the SDF tree with every check on the node it belongs to (rules and their failing points, magic numbers, the params each node reads, the subtree's worst status), plus `validity.minimal`: whether each param reaches the tree and gives a reason, and nodes the same shape could do without (identity transforms, one-operand booleans, nested unions, stacked transforms, repeated subtrees).
+  A builder's recorded solves (`metadata.solves`, each with its inputs and outputs) put their inputs on the graph like a constraint's, and each param row names the solves it feeds (`solves`) and the one that sets it (`solved_by`). A `raster_field`'s origin, spacing and dims count as its data, not as magic numbers.
+  `audit_part` and `audit_tree` take a total budget for the whole audit (`n_total_boxes`, `seconds`); rules left when it runs out are undecided and say why. Anything raised while reading or checking one rule is that rule's unsupported result, so one odd node never stops the audit, and the tree report is strict JSON (an undefined margin is `null` with `"undefined": true`). Two regions with one name get their own ids (`validity.nodes.region_roots`). The number coverage descends nodes of every type, a rule reading a fixed param is no longer counted as baked, copies of a shape at different placements are reported as a pattern (information) rather than redundancy, and tracing nudges float sequence elements and whole lengths, uses the other side's slope when a config refuses one, and lists what it could not nudge with why.
+- New `validity` audit: proves that every validity rule of a part (node conditions such as a sphere radius above zero or a screw thread narrower than its pitch, the concentric hollow-sphere wall, derived-param bounds, and rules declared in `metadata["validity"]`) holds over the whole box of param bounds narrowed by the hard constraints, or returns the parameter point where it fails. Proof, counterexample and sampled evidence are reported separately. A soft constraint (a process rule or a requirement) does not narrow a proof, since a design may cross it; the report lists it as not used and says why.
+- New number coverage check (`validity.coverage.number_coverage`): every number in a part's graph is classified as a param ref, a named constant, a neutral 0 or ±1, a math constant in an expression, or a magic number, and the magic numbers are reported by place and value. The live viewer shows it.
+- New number tracing (`validity.trace.trace_numbers`): nudges each float field of a builder's config, rebuilds, and explains every number in the graph as an expression of config fields, a computed function of them, or a constant of the builder's code (with its name and line), with what the graph should carry instead. The live viewer shows it with `--config`.
+- New well-formedness check (`validity.wellformed.check_well_formed`): rule 1, no typed-in number depends on a free param (needs a trace); rule 2, every named constant has a source; rule 3, numbers that may stay baked are counted. Number coverage also reports "named and sourced".
+- `software_defined_matter.provenance` records where a param's value came from and why a param or a constraint is there: a `Source` with a repository-relative path, an http(s) URL or a reference into one of our packages (`emergent-matter-sdm-processes:<preset>#<rule>`), and an optional SHA-256, read date, kind and note, stored in `Part.metadata["sources"]["params"]` and `["constraints"]`. Its kinds cover documents (manufacturer, retailer, computed, measured, assumed) and reasons (design, derived, solve, process, requirement); process and requirement constraints are soft. It needs no schema change and never carries the source's content.
+
 ## 1.4.0 (2026-11-30)
 
 ### Minor
