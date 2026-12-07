@@ -1,0 +1,1 @@
+infer_sdf_max_rate now bounds a twist, bend or Hermite twist under a rotation with constant parameters (rotate_x, rotate_y, rotate_z, or a rotate_matrix that is a rotation) over the rotated sampling box, instead of returning UNKNOWN.
