@@ -1,0 +1,1 @@
+New number tracing (`validity.trace.trace_numbers`): nudges each float field of a builder's config, rebuilds, and explains every number in the graph as an expression of config fields, a computed function of them, or a constant of the builder's code (with its name and line), with what the graph should carry instead. The live viewer shows it with `--config`.

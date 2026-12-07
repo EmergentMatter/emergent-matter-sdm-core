@@ -1,0 +1,1 @@
+New well-formedness check (`validity.wellformed.check_well_formed`): rule 1, no typed-in number depends on a free param (needs a trace); rule 2, every named constant has a source; rule 3, numbers that may stay baked are counted. Number coverage also reports "named and sourced".
