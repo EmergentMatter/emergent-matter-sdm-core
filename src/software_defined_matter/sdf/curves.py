@@ -22,6 +22,7 @@ emitters ignore them.
 
 from __future__ import annotations
 
+import math
 from typing import Any
 
 from software_defined_matter.sdf import sdf_shapes
@@ -67,6 +68,66 @@ def normalize_curves(curves: Any, n: int) -> list[tuple[int, int]]:
     return groups
 
 
+#: Relative tolerance on the cross product of the two handle directions.
+_TANGENT_RTOL = 1e-9
+
+
+def _literal_point(pt: Any) -> tuple[float, float] | None:
+    if (
+        isinstance(pt, (list, tuple))
+        and len(pt) == 2
+        and all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in pt)
+    ):
+        return float(pt[0]), float(pt[1])
+    return None
+
+
+def _anchor_is_smooth(before: Any, anchor: Any, after: Any) -> bool:
+    """True if the curve is tangent-continuous at ``anchor``.
+
+    ``before`` is the incoming handle and ``after`` the outgoing one. The two
+    directions must be parallel (``|cross| <= 1e-9 * |d_in| * |d_out|``) and point
+    the same way (positive dot). A zero-length handle has no direction and counts
+    as a corner, as does any point that is not a literal pair of numbers.
+    """
+    b, a, f = _literal_point(before), _literal_point(anchor), _literal_point(after)
+    if b is None or a is None or f is None:
+        return False
+    ix, iy = a[0] - b[0], a[1] - b[1]
+    ox, oy = f[0] - a[0], f[1] - a[1]
+    n_in, n_out = math.hypot(ix, iy), math.hypot(ox, oy)
+    if n_in == 0.0 or n_out == 0.0:
+        return False
+    cross = ix * oy - iy * ox
+    return abs(cross) <= _TANGENT_RTOL * n_in * n_out and ix * ox + iy * oy > 0.0
+
+
+def _bezier_groups(cps: Any) -> list[tuple[int, int]]:
+    """Group a closed composite cubic Bezier's sampled edges by smooth runs."""
+    m = len(cps)
+    k = m // 3
+    s = SAMPLES_PER_SEGMENT
+    # smooth[i]: the anchor at the end of segment i (start of segment i + 1).
+    smooth = [
+        _anchor_is_smooth(cps[(3 * i + 2) % m], cps[(3 * i + 3) % m], cps[(3 * i + 4) % m])
+        for i in range(k)
+    ]
+    if all(smooth):
+        return [(0, k * s)]
+    # Start just after a break so no run straddles the starting segment.
+    first_break = smooth.index(False)
+    start = (first_break + 1) % k
+    groups: list[tuple[int, int]] = []
+    run_start, run = start, 0
+    for step in range(k):
+        seg = (start + step) % k
+        run += 1
+        if not smooth[seg]:
+            groups.append(((run_start * s) % (k * s), run * s))
+            run_start, run = (seg + 1) % k, 0
+    return sorted(groups)
+
+
 def curve_groups(node: dict[str, Any]) -> list[tuple[int, int]]:
     """The ``(first, count)`` curve groups of a 2-D outline node.
 
@@ -74,8 +135,11 @@ def curve_groups(node: dict[str, Any]) -> list[tuple[int, int]]:
       vertex count; ``[]`` when absent.
     * ``bspline_2d``: one closed group over every sampled edge. The periodic
       uniform cubic B-spline is C2, so it has no corner.
-    * ``bezier_2d``: one group per Bezier segment. Anchors between segments
-      need not be tangent-continuous, so a join is not assumed smooth.
+    * ``bezier_2d``: consecutive segments share a group where the anchor between
+      them is tangent-continuous, decided exactly from the control points (see
+      :func:`_anchor_is_smooth`); any other anchor breaks the curve. When every
+      anchor is smooth the result is one closed group. Control points that are
+      not literal numbers (a ``$ref``) cannot be decided, so their anchors break.
 
     The edge numbering is the sampled polygon's: ``bspline_2d`` has
     ``M * SAMPLES_PER_SEGMENT`` edges and ``bezier_2d`` has
@@ -96,7 +160,7 @@ def curve_groups(node: dict[str, Any]) -> list[tuple[int, int]]:
     if kind == "bspline_2d":
         return [(0, len(params["control_points"]) * s)]
     if kind == "bezier_2d":
-        return [(k * s, s) for k in range(len(params["control_points"]) // 3)]
+        return _bezier_groups(params["control_points"])
     raise ValueError(f"not a 2-D outline node: {node.get('type')!r} {kind!r}")
 
 

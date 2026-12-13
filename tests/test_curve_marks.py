@@ -156,24 +156,86 @@ def test_bspline_is_one_closed_curve_over_all_samples():
     assert curve_groups(node) == [(0, len(cps) * SAMPLES_PER_SEGMENT)]
 
 
-def test_bezier_is_one_group_per_segment():
-    cps = [
+def test_bezier_with_corners_is_one_group_per_segment():
+    # A square: coincident handles at every anchor, so every anchor is a corner.
+    sq = [
         [0, 0],
-        [1, -1],
-        [2, -1],
-        [3, 0],
-        [4, 1],
-        [4, 2],
-        [3, 3],
-        [2, 4],
-        [1, 3],
+        [2, 0],
+        [2, 0],
+        [2, 0],
+        [2, 2],
+        [2, 2],
+        [2, 2],
         [0, 2],
-        [-1, 1],
-        [-1, 0],
+        [0, 2],
+        [0, 2],
+        [0, 0],
+        [0, 0],
     ]
-    node = sdf_primitive("bezier_2d", control_points=cps)
     s = SAMPLES_PER_SEGMENT
-    assert curve_groups(node) == [(k * s, s) for k in range(4)]
+    assert curve_groups(sdf_primitive("bezier_2d", control_points=sq)) == [
+        (k * s, s) for k in range(4)
+    ]
+
+
+def _circle_bezier(k_corner=None):
+    # Two half-circle-ish segments: anchors (1,0) and (-1,0), handles vertical at both.
+    h = 0.5522847498307936
+    return [
+        [1, 0],
+        [1, h],
+        [h, 1],
+        [0, 1],
+        [-h, 1],
+        [-1, h],
+        [-1, 0],
+        [-1, -h],
+        [-h, -1],
+        [0, -1],
+        [h, -1],
+        [1, -h],
+    ]
+
+
+def test_tangent_continuous_bezier_is_one_closed_group():
+    s = SAMPLES_PER_SEGMENT
+    node = sdf_primitive("bezier_2d", control_points=_circle_bezier())
+    assert curve_groups(node) == [(0, 4 * s)]
+
+
+def test_one_corner_gives_one_group_starting_at_it_that_wraps():
+    s = SAMPLES_PER_SEGMENT
+    cps = _circle_bezier()
+    cps[4] = [-0.2, 1.3]  # tilt the handle after anchor (0, 1): the corner between segments 0 and 1
+    assert curve_groups(sdf_primitive("bezier_2d", control_points=cps)) == [(s, 4 * s)]
+
+
+def test_two_corners_split_the_curve_in_two():
+    s = SAMPLES_PER_SEGMENT
+    cps = _circle_bezier()
+    cps[4] = [-0.2, 1.3]  # corner at anchor 3
+    cps[10] = [0.2, -1.3]  # corner at anchor 9
+    assert curve_groups(sdf_primitive("bezier_2d", control_points=cps)) == [
+        (s, 2 * s),
+        (3 * s, 2 * s),
+    ]
+
+
+def test_opposite_handles_and_coincident_handles_are_corners():
+    s = SAMPLES_PER_SEGMENT
+    cps = _circle_bezier()
+    cps[4] = [1.0, 1.0]  # outgoing handle reversed at anchor (0,1)
+    assert (0, 4 * s) not in curve_groups(sdf_primitive("bezier_2d", control_points=cps))
+    cps = _circle_bezier()
+    cps[4] = list(cps[3])  # coincident handle: zero-length tangent
+    assert (0, 4 * s) not in curve_groups(sdf_primitive("bezier_2d", control_points=cps))
+
+
+def test_a_ref_control_point_is_a_corner():
+    s = SAMPLES_PER_SEGMENT
+    cps = _circle_bezier()
+    cps[4] = [{"$ref": "a"}, 1]
+    assert curve_groups(sdf_primitive("bezier_2d", control_points=cps)) != [(0, 4 * s)]
 
 
 def test_sampled_edge_counts_match_the_outline_helpers():
