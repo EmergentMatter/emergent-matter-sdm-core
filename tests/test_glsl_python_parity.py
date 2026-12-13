@@ -25,6 +25,7 @@ file.
 from __future__ import annotations
 
 import inspect
+import math
 import os
 import re
 
@@ -1102,6 +1103,13 @@ def test_shallow_thread_bore_bound_and_axis_are_finite_in_glsl(shader_runtime):
 # headless runtime and compare it with JAX directly.
 
 
+def _circle_cps(n, r):
+    """``n`` control points evenly around a circle of radius ``r``."""
+    return [
+        [r * math.cos(2 * math.pi * i / n), r * math.sin(2 * math.pi * i / n)] for i in range(n)
+    ]
+
+
 def _sq(s):
     return [[-s, -s], [s, -s], [s, s], [-s, s]]
 
@@ -1145,6 +1153,15 @@ _REVALUED = {
                   sdf_primitive("polygon_2d", vertices=_sq(1.2)),
                   sdf_primitive("polygon_2d", vertices=_sq(0.7))], z=[-1.0, 0.2, 1.0],
                  interp="shape", smooth=True), 3.0),
+    "loft_shape-bspline-smooth": (
+        sdf_loft([sdf_primitive("bspline_2d", control_points=_circle_cps(6, 2.0)),
+                  sdf_primitive("bspline_2d", control_points=_circle_cps(6, 1.3)),
+                  sdf_primitive("bspline_2d", control_points=_circle_cps(6, 0.8))],
+                 z=[-1.0, 0.2, 1.0], interp="shape", smooth=True), 3.0),
+    "loft_shape-bezier-linear": (
+        sdf_loft([sdf_primitive("bezier_2d", control_points=_circle_cps(7, 2.0)),
+                  sdf_primitive("bezier_2d", control_points=_circle_cps(7, 0.9))],
+                 z=[-1.0, 1.0], interp="shape"), 3.0),
     "screw_thread-coarse": (
         sdf_primitive("screw_thread", r_root=2.0, depth=1.5, pitch=12.0, width=5.0,
                       n_turns=2.0, phase=0.0, handedness=1.0, flank_deg=60.0), 4.5),
