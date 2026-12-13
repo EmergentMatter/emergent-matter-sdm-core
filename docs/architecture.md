@@ -28,7 +28,8 @@ src/software_defined_matter/
   bbox.py          # numeric bbox tightening
   sdf/             # the SDF runtime: primitives, CSG ops, transforms,
                    #   the tree-to-JAX-closure compiler, analytic bbox
-                   #   inference, and semantic validation against wire.py
+                   #   inference, semantic validation against wire.py, and
+                   #   curves.py: which outline edges sample one curve
   dsl/             # $ref resolution and the objective/constraint
                    #   expression compiler
   objectives/      # the differentiable metric registry
