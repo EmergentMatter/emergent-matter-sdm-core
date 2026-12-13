@@ -210,6 +210,18 @@ def test_one_corner_gives_one_group_starting_at_it_that_wraps():
     assert curve_groups(sdf_primitive("bezier_2d", control_points=cps)) == [(s, 4 * s)]
 
 
+def test_a_full_loop_group_may_have_a_corner_where_it_closes():
+    # count == n means one face for the whole outline. The vertex at `first` is where
+    # the loop closes, and here it is a real corner; the group is valid all the same.
+    s = SAMPLES_PER_SEGMENT
+    cps = _circle_bezier()
+    cps[4] = [-0.2, 1.3]
+    node = sdf_primitive("bezier_2d", control_points=cps)
+    ((first, count),) = curve_groups(node)
+    assert count == 4 * s and first == s
+    assert normalize_curves([[first, count]], 4 * s) == [(first, count)]
+
+
 def test_two_corners_split_the_curve_in_two():
     s = SAMPLES_PER_SEGMENT
     cps = _circle_bezier()

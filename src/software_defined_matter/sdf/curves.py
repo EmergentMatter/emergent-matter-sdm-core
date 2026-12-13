@@ -10,7 +10,9 @@ Edge ``i`` joins vertex ``i`` to vertex ``(i + 1) % n``, so edge ``n - 1``
 closes the loop. A group covers edges ``first .. first + count - 1`` taken
 modulo ``n``, so it may run past the last edge and wrap to edge 0. Every
 vertex strictly inside a group is a smooth join; the vertices at a group's
-two ends are breaks. A group of ``n`` edges is a closed curve with no break.
+two ends are breaks. A group of ``n`` edges is the whole outline as one face; the
+loop closes at vertex ``first``, which may be a corner (or smooth, as for a
+``bspline_2d``).
 An edge in no group is its own flat strip.
 
 The marks never change the signed distance field, and the GLSL and WGSL
