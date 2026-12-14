@@ -89,9 +89,9 @@ def _literal_point(pt: Any) -> tuple[float, float] | None:
 def _anchor_is_smooth(before: Any, anchor: Any, after: Any, rtol: float = TANGENT_RTOL) -> bool:
     """True if the curve is tangent-continuous at ``anchor``.
 
-    ``before`` is the incoming handle and ``after`` the outgoing one. The two
-    directions must be parallel (``|cross| <= rtol * |d_in| * |d_out|``, scale-free, ``rtol``
-    defaulting to :data:`TANGENT_RTOL`) and point the same way (positive dot). A zero-length handle has no
+    ``before`` is the incoming handle and ``after`` the outgoing one. The two directions must
+    be parallel (``|cross| <= rtol * |d_in| * |d_out|``, scale-free, ``rtol`` defaulting to
+    :data:`TANGENT_RTOL`) and point the same way (positive dot). A zero-length handle has no
     direction and counts as a corner, as does any point that is not a literal pair of numbers.
     """
     b, a, f = _literal_point(before), _literal_point(anchor), _literal_point(after)
