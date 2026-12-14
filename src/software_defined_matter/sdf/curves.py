@@ -15,8 +15,8 @@ loop closes at vertex ``first``, which may be a corner (or smooth, as for a
 ``bspline_2d``).
 An edge in no group is its own flat strip.
 
-The marks never change the signed distance field, and the GLSL and WGSL
-emitters ignore them.
+The marks never change the signed distance field, and the GLSL emitter
+ignores them.
 
 ``bspline_2d`` and ``bezier_2d`` nodes sample a curve themselves, so
 :func:`curve_groups` derives their groups from the node and nothing is stored.
@@ -70,8 +70,10 @@ def normalize_curves(curves: Any, n: int) -> list[tuple[int, int]]:
     return groups
 
 
-#: Relative tolerance on the cross product of the two handle directions.
-_TANGENT_RTOL = 1e-9
+#: Relative tolerance on the cross product of the two handle directions, i.e. the sine of the
+#: angle between them. Loose enough for handles rounded to 6 digits (which can skew a unit-length
+#: handle by a few 1e-6 rad) or computed in float32, far below any deliberate corner (0.01 deg).
+TANGENT_RTOL = 1e-5
 
 
 def _literal_point(pt: Any) -> tuple[float, float] | None:
@@ -84,13 +86,13 @@ def _literal_point(pt: Any) -> tuple[float, float] | None:
     return None
 
 
-def _anchor_is_smooth(before: Any, anchor: Any, after: Any) -> bool:
+def _anchor_is_smooth(before: Any, anchor: Any, after: Any, rtol: float = TANGENT_RTOL) -> bool:
     """True if the curve is tangent-continuous at ``anchor``.
 
     ``before`` is the incoming handle and ``after`` the outgoing one. The two
-    directions must be parallel (``|cross| <= 1e-9 * |d_in| * |d_out|``) and point
-    the same way (positive dot). A zero-length handle has no direction and counts
-    as a corner, as does any point that is not a literal pair of numbers.
+    directions must be parallel (``|cross| <= rtol * |d_in| * |d_out|``, scale-free, ``rtol``
+    defaulting to :data:`TANGENT_RTOL`) and point the same way (positive dot). A zero-length handle has no
+    direction and counts as a corner, as does any point that is not a literal pair of numbers.
     """
     b, a, f = _literal_point(before), _literal_point(anchor), _literal_point(after)
     if b is None or a is None or f is None:
@@ -101,7 +103,7 @@ def _anchor_is_smooth(before: Any, anchor: Any, after: Any) -> bool:
     if n_in == 0.0 or n_out == 0.0:
         return False
     cross = ix * oy - iy * ox
-    return abs(cross) <= _TANGENT_RTOL * n_in * n_out and ix * ox + iy * oy > 0.0
+    return abs(cross) <= rtol * n_in * n_out and ix * ox + iy * oy > 0.0
 
 
 def _bezier_groups(cps: Any) -> list[tuple[int, int]]:

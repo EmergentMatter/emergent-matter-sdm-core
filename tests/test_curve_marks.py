@@ -6,7 +6,13 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from software_defined_matter import MaterialRegion, Part, sdf_2d_to_3d, sdf_primitive
+from software_defined_matter import (
+    MaterialRegion,
+    Part,
+    sdf_2d_to_3d,
+    sdf_loft,
+    sdf_primitive,
+)
 from software_defined_matter.glsl.emit import emit_glsl
 from software_defined_matter.model import min_schema_version_for
 from software_defined_matter.sdf import sdf_shapes
@@ -280,3 +286,105 @@ def _part(tree):
 def test_a_part_with_marks_needs_schema_0_8_and_one_without_does_not():
     assert min_schema_version_for(_part(_extruded(curves=[[0, 2]]))) == "0.8"
     assert min_schema_version_for(_part(_extruded())) != "0.8"
+
+
+# ---------------------------------------------------------------------------
+# Tangent tolerance: rounded / float32 handles still join, real corners still split
+# ---------------------------------------------------------------------------
+
+
+def _anchor_cps(scale=1.0, tilt_deg=0.0, digits=None, rotate_deg=30.0):
+    """A closed Bezier circle rotated off the axes (so rounding and float32 perturb the handle
+    directions). The handle after anchor (0, 1) is tilted by ``tilt_deg`` before rotating."""
+    cps = np.array(_circle_bezier(), dtype=float)
+    if tilt_deg:
+        a = np.radians(tilt_deg)
+        d = cps[4] - cps[3]
+        c, s = np.cos(a), np.sin(a)
+        cps[4] = cps[3] + np.array([c * d[0] - s * d[1], s * d[0] + c * d[1]])
+    r = np.radians(rotate_deg)
+    rot = np.array([[np.cos(r), -np.sin(r)], [np.sin(r), np.cos(r)]])
+    cps = cps @ rot.T * scale
+    if digits is not None:
+        cps = np.round(cps, digits)
+    return cps.tolist()
+
+
+def test_handles_rounded_to_six_digits_join_into_one_group():
+    s = SAMPLES_PER_SEGMENT
+    node = sdf_primitive("bezier_2d", control_points=_anchor_cps(digits=6))
+    assert curve_groups(node) == [(0, 4 * s)]
+
+
+def test_handles_computed_in_float32_join_into_one_group():
+    s = SAMPLES_PER_SEGMENT
+    cps = np.asarray(_anchor_cps(), dtype=np.float32).astype(float).tolist()
+    assert curve_groups(sdf_primitive("bezier_2d", control_points=cps)) == [(0, 4 * s)]
+
+
+def test_a_half_degree_corner_still_splits():
+    s = SAMPLES_PER_SEGMENT
+    node = sdf_primitive("bezier_2d", control_points=_anchor_cps(tilt_deg=0.5))
+    assert curve_groups(node) == [(s, 4 * s)]
+
+
+@pytest.mark.parametrize("scale", [1e-3, 1.0, 1e3])
+def test_the_tangent_check_is_scale_free(scale):
+    s = SAMPLES_PER_SEGMENT
+    smooth = _anchor_cps(scale=scale)
+    assert curve_groups(sdf_primitive("bezier_2d", control_points=smooth)) == [(0, 4 * s)]
+    corner = _anchor_cps(scale=scale, tilt_deg=0.5)
+    assert curve_groups(sdf_primitive("bezier_2d", control_points=corner)) == [(s, 4 * s)]
+
+
+# ---------------------------------------------------------------------------
+# Edge cases: duplicate closing vertex, loft sections, revolve
+# ---------------------------------------------------------------------------
+
+
+def test_a_duplicate_closing_vertex_leaves_a_zero_length_last_edge():
+    verts = [*OCTAGON, OCTAGON[0]]  # edge 8 joins vertex 8 back to vertex 0: zero length
+    plain = sdf_primitive("polygon_2d", vertices=verts)
+    marked = sdf_primitive("polygon_2d", vertices=verts, curves=[[5, 3], [8, 2]])
+    assert curve_groups(marked) == [(5, 3), (8, 2)]  # the zero-length edge may sit in a group
+    rng = np.random.default_rng(3)
+    pts = rng.uniform(-1.0, 5.0, size=(300, 2))
+    assert _field(plain, pts).tobytes() == _field(marked, pts).tobytes()
+    validate_document_semantics(_doc(sdf_2d_to_3d("extrusion", marked, h=1.0)))
+
+
+def _sq(h):
+    return [[-h, -h], [h, -h], [h, h], [-h, h]]
+
+
+def test_loft_shape_with_marked_sections_is_bit_for_bit_unchanged():
+    def loft(**extra):
+        return sdf_loft(
+            [
+                sdf_primitive("polygon_2d", vertices=_sq(2.0), **extra),
+                sdf_primitive("polygon_2d", vertices=_sq(1.0), **extra),
+            ],
+            z=[-1.0, 1.0],
+            interp="shape",
+        )
+
+    rng = np.random.default_rng(11)
+    pts = rng.uniform(-3.0, 3.0, size=(400, 3))
+
+    def field3(node):
+        fn = make_sdf_closure(node, Part(name="t"))
+        return np.asarray(fn(jnp.asarray(pts, dtype=float), jnp.zeros(0)))
+
+    assert field3(loft()).tobytes() == field3(loft(curves=[[0, 2], [2, 2]])).tobytes()
+
+
+def test_glsl_ignores_the_marks_on_a_revolved_polygon():
+    def emit(**extra):
+        poly = sdf_primitive(
+            "polygon_2d", vertices=[[1, 0], [2, 0], [3, 1], [3, 2], [2, 3], [1, 3]], **extra
+        )
+        tree = sdf_2d_to_3d("revolution", poly)
+        part = Part(name="t", materials=[MaterialRegion(1, "m", tree)])
+        return emit_glsl(part).scene_source
+
+    assert emit() == emit(curves=[[1, 3]])
