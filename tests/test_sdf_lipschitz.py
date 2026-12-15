@@ -430,8 +430,112 @@ def test_translation_does_not_hide_large_local_shear():
 
 
 def test_unhandled_transform_cannot_reuse_the_parent_sampling_box():
-    tree = sdf_transform("rotate_z", _deform_tree("twist", {"k": 1.0}), angle=1.0)
+    tree = sdf_transform("scale", _deform_tree("twist", {"k": 1.0}), s=2.0)
     assert infer_sdf_max_rate(tree, _part(tree), domain=((-1.0,) * 3, (1.0,) * 3)) == UNKNOWN
+
+
+# ---------------------------------------------------------------------------
+# Constant rotations hand their child the rotated query domain
+# ---------------------------------------------------------------------------
+
+# Asymmetric on every axis, so a rotation applied the wrong way round, or not
+# at all, hands the twist a different box from the one it is queried on.
+_ASYMMETRIC = ((0.0, 0.0, 0.0), (10.0, 50.0, 50.0))
+_PLANE_X = sdf_primitive("plane", n=[1.0, 0.0, 0.0], h=0.0)
+
+
+def _rotated(kind, value, child):
+    if kind == "rotate_matrix":
+        return sdf_transform("rotate_matrix", child, R=value)
+    return sdf_transform(kind, child, angle=value)
+
+
+def _axis_angle(axis, angle):
+    a = np.asarray(axis, dtype=float) / np.linalg.norm(axis)
+    k = np.array([[0.0, -a[2], a[1]], [a[2], 0.0, -a[0]], [-a[1], a[0], 0.0]])
+    return (np.eye(3) + math.sin(angle) * k + (1.0 - math.cos(angle)) * (k @ k)).tolist()
+
+
+def _box_points(domain, n, seed):
+    lo, hi = np.asarray(domain[0]), np.asarray(domain[1])
+    corners = np.array(np.meshgrid(*zip(lo, hi, strict=True), indexing="ij")).reshape(3, -1).T
+    inner = np.random.default_rng(seed).uniform(lo, hi, (n, 3))
+    return np.concatenate([corners, inner])
+
+
+@pytest.mark.parametrize(
+    ("kind", "value"),
+    [
+        ("rotate_x", math.pi / 4),
+        ("rotate_x", -1.1),
+        ("rotate_y", -0.8),
+        ("rotate_z", 1.1),
+        ("rotate_z", -0.55),
+        ("rotate_matrix", _axis_angle([1.0, 0.2, 0.1], 0.9)),
+        ("rotate_matrix", [[1.0, 0.0, 0.0], [0.0, 0.0, -1.0], [0.0, 1.0, 0.0]]),
+    ],
+)
+def test_constant_rotations_hand_twists_their_query_domain(kind, value):
+    """The child of a constant rotation is queried at ``R @ p`` for ``p`` in the
+    sampling box, so it is bounded over the box of the rotated corners. That
+    keeps the twist's bound finite, and it must still cover the measured slope."""
+    tree = _rotated(kind, value, _deform_tree("twist", {"k": 0.6}, _PLANE_X))
+    part = _part(tree)
+    bound = infer_sdf_max_rate(tree, part, mode="values", domain=_ASYMMETRIC)
+    assert math.isfinite(bound)
+    measured = np.max(_gradient_norms(tree, part, _box_points(_ASYMMETRIC, 20_000, 209)))
+    assert measured <= bound
+
+
+def test_the_twist_is_bounded_over_the_rotated_box_not_the_parent_or_inverse_box():
+    """Tilting a twist's axis moves query points further from that axis than
+    the parent box reaches. The slope measured there exceeds what the twist
+    alone would be allowed over the parent box, and what the inverse rotation
+    would hand it, so only the rotated box covers it."""
+    twist = _deform_tree("twist", {"k": 1.0}, _PLANE_X)
+    tree = sdf_transform("rotate_x", twist, angle=math.pi / 4)
+    measured = np.max(_gradient_norms(tree, _part(tree), _box_points(_ASYMMETRIC, 30_000, 210)))
+    bound = infer_sdf_max_rate(tree, _part(tree), domain=_ASYMMETRIC)
+    parent_box = infer_sdf_max_rate(twist, _part(twist), domain=_ASYMMETRIC)
+    inverse = sdf_transform("rotate_x", twist, angle=-math.pi / 4)
+    inverse_box = infer_sdf_max_rate(inverse, _part(inverse), domain=_ASYMMETRIC)
+    assert max(parent_box, inverse_box) < measured <= bound
+
+
+def test_a_quarter_turn_hands_the_exact_rotated_box():
+    """``R`` sends ``(x, y, z)`` to ``(x, -z, y)``: the twist (about Y) sees x in
+    [-2, 4] and z in [-3, 5], so its plane radius is hypot(4, 5)."""
+    tree = sdf_transform(
+        "rotate_matrix",
+        _deform_tree("twist", {"k": 0.5}),
+        R=[[1.0, 0.0, 0.0], [0.0, 0.0, -1.0], [0.0, 1.0, 0.0]],
+    )
+    bound = infer_sdf_max_rate(tree, _part(tree), domain=((-2.0, -3.0, -1.0), (4.0, 5.0, 6.0)))
+    assert bound == pytest.approx(1.0 + 0.5 * math.hypot(4.0, 5.0), rel=1e-12)
+
+
+@pytest.mark.parametrize(
+    "matrix",
+    [
+        [[2.0, 0.0, 0.0], [0.0, 2.0, 0.0], [0.0, 0.0, 2.0]],
+        [[1.0, 0.5, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+        [[-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+    ],
+    ids=["scaled", "sheared", "reflecting"],
+)
+def test_a_matrix_that_is_not_a_rotation_hands_down_no_domain(matrix):
+    tree = sdf_transform("rotate_matrix", _deform_tree("twist", {"k": 1.0}), R=matrix)
+    assert infer_sdf_max_rate(tree, _part(tree), domain=((-1.0,) * 3, (1.0,) * 3)) == UNKNOWN
+
+
+def test_a_live_angle_is_a_rotation_only_at_its_current_value():
+    """In values mode the angle is one number; over its bounds it is a range of
+    rotations, which this rule does not sweep."""
+    tree = sdf_transform("rotate_z", _deform_tree("twist", {"k": 1.0}), angle=make_param_ref("a"))
+    part = _part(tree, [Param("a", 0.3, bounds=(-1.0, 1.0), free=True)])
+    domain = ((-1.0,) * 3, (1.0,) * 3)
+    assert math.isfinite(infer_sdf_max_rate(tree, part, domain=domain, mode="values"))
+    assert infer_sdf_max_rate(tree, part, domain=domain, mode="bounds") == UNKNOWN
 
 
 @pytest.mark.parametrize("domain", [((1.0,) * 3, (-1.0,) * 3), ((0.0,) * 3, (math.inf, 1.0, 1.0))])
