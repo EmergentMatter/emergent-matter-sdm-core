@@ -2,6 +2,12 @@
 
 <!-- towncrier release notes start -->
 
+## 1.5.1 (2026-12-15)
+
+### Patch
+
+- The GLSL emitter draws a shape-loft (`interp='shape'`) over `bspline_2d` or `bezier_2d` sections, instead of refusing it. The field samples each section to its outline and lofts the outlines (`loft_shape_curve`), and the emitter now lowers the sections the same way, so the shader draws the solid that gets meshed, linear or PCHIP. A section with a `$ref` or expression control point is still refused.
+
 ## 1.5.0 (2026-12-07)
 
 ### Minor
