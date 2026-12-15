@@ -1346,15 +1346,69 @@ def test_a_shape_loft_bakes_its_outlines_in_section_major_order():
     assert "sdf_polygon_2d(p.xy, V, 4)" in body
 
 
-def test_a_shape_loft_over_curve_sections_is_refused_by_name():
-    """The JAX field interpolates a curve loft's CONTROL POINTS
-    (ops.loft_shape_curve) and samples afterwards. Sampling first and
-    interpolating the outlines agrees only while the interpolation is linear,
-    and PCHIP is not, so emitting it would put a different solid on screen from
-    the one that gets meshed. Refused, and the message says what to use."""
-    curve = sdf_primitive("bspline_2d", control_points=_ring(6))
-    with pytest.raises(NotImplementedError, match="loft_shape_curve"):
-        _emit(sdf_loft([curve, curve], z=[0.0, 1.0], interp="shape", smooth=True))
+def _curve_loft_and_its_outlines(kind: str, smooth: bool):
+    """A shape-loft over three curve sections of different sizes, and the same loft over the
+    polygon outlines those sections sample to (the field's own sampling)."""
+    from software_defined_matter.glsl.emit import _curve_outline, _curve_samples
+
+    n = 6 if kind == "bspline_2d" else 7  # a closed bezier needs 3k + 1 control points
+    sections = [_ring(n, r) for r in (1.0, 1.4, 0.8)]
+    z = [-1.0, 0.1, 1.0]
+    curves = sdf_loft(
+        [sdf_primitive(kind, control_points=c) for c in sections],
+        z=z,
+        interp="shape",
+        smooth=smooth,
+    )
+    outlines = sdf_loft(
+        [
+            sdf_primitive("polygon_2d", vertices=_curve_outline(kind, c, _curve_samples()))
+            for c in sections
+        ],
+        z=z,
+        interp="shape",
+        smooth=smooth,
+    )
+    return curves, outlines
+
+
+@pytest.mark.parametrize("smooth", [False, True], ids=["linear", "pchip"])
+@pytest.mark.parametrize("kind", ["bspline_2d", "bezier_2d"])
+def test_a_shape_loft_over_curve_sections_emits_the_outlines_the_field_lofts(kind, smooth):
+    """The JAX field samples each curve section to its outline and lofts the outlines
+    (`ops.loft_shape_curve` calls `loft_shape` on them), so the emitter lowers the sections the
+    same way: the scene is the one emitted for the polygon loft of those outlines, which has its
+    own GLSL parity tests. It was refused on the belief that the field interpolated the control
+    points first, which would have differed under PCHIP."""
+    curves, outlines = _curve_loft_and_its_outlines(kind, smooth)
+    assert _emit(curves).scene_source == _emit(outlines).scene_source
+
+
+@pytest.mark.parametrize("smooth", [False, True], ids=["linear", "pchip"])
+def test_the_field_of_a_curve_loft_is_the_loft_of_its_sampled_outlines(smooth):
+    """The order the lowering relies on, held on the JAX side: sample, then interpolate."""
+    import jax.numpy as jnp
+    import numpy as np
+
+    from software_defined_matter.sdf.compile import make_sdf_closure
+
+    curves, outlines = _curve_loft_and_its_outlines("bspline_2d", smooth)
+    pts = jnp.asarray(np.random.default_rng(7).uniform(-1.6, 1.6, size=(2_000, 3)), jnp.float32)
+    a = make_sdf_closure(curves, _wrap(curves))(pts, jnp.zeros((0,)))
+    b = make_sdf_closure(outlines, _wrap(outlines))(pts, jnp.zeros((0,)))
+    np.testing.assert_allclose(np.asarray(a), np.asarray(b), atol=1e-6)
+
+
+def test_a_shape_loft_still_refuses_a_curve_section_with_a_param_control_point():
+    """A `$ref` control point would be baked at its emit-time value and stop tracking its param,
+    so it is refused, in a loft as anywhere else."""
+    live = sdf_primitive("bspline_2d", control_points=[*_ring(5), make_param_ref("k")])
+    fixed = sdf_primitive("bspline_2d", control_points=_ring(6))
+    with pytest.raises(NotImplementedError, match="control_points"):
+        _emit(
+            sdf_loft([fixed, live], z=[0.0, 1.0], interp="shape"),
+            params=[Param(name="k", value=0.5, unit="mm")],
+        )
 
 
 def test_a_curve_section_is_fine_in_a_field_loft():

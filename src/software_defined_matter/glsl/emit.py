@@ -41,8 +41,8 @@ from software_defined_matter.sdf.bbox import BBox, infer_sdf_bbox, stored_bbox
 # outline, so the emitter samples once and reuses the polygon path.
 _CURVE_KINDS = ("bezier_2d", "bspline_2d")
 
-# What `interp='shape'` will accept as a section. Curve sections are refused,
-# and `_emit_loft` says why.
+# What `interp='shape'` lofts directly. Curve sections are lowered to their
+# sampled outlines first, as the field does (`_loft_shape_body`).
 _SHAPE_LOFT_KINDS = ("polygon_2d",)
 
 # Above _POLY_TABLE_THRESHOLD number of polygon vertices in one tree,
@@ -1000,8 +1000,8 @@ class _GLSLEmitter:
             ValueError: Fewer than two sections, a ``z`` list of the wrong
                 length, an unknown ``interp``, or shape sections that do not
                 correspond.
-            NotImplementedError: Curve sections under ``interp='shape'``. See
-                the comment at that branch.
+            NotImplementedError: A curve section under ``interp='shape'`` with
+                a ``$ref`` or expression control point (``_curve_to_polygon``).
         """
         children = node.get("children") or []
         params = node.get("params") or {}
@@ -1093,20 +1093,16 @@ class _GLSLEmitter:
             )
         kind = kinds.pop()
         if kind in _CURVE_KINDS:
-            # REFUSED RATHER THAN SAMPLED, and this is where the fork's version
-            # would have shipped a silent divergence. `_compile_loft` sends
-            # curve sections to `ops.loft_shape_curve`, which interpolates the
-            # CONTROL POINTS and samples afterwards. Sampling to outlines here
-            # and interpolating those agrees only while the interpolation is
-            # linear; PCHIP is not, so a smooth curve-sectioned loft would
-            # render a different solid from the one that gets meshed, and it
-            # would look plausible.
-            raise NotImplementedError(
-                f"loft interp='shape' over {kind} sections: the JAX field interpolates "
-                "CONTROL POINTS (ops.loft_shape_curve) and this emitter would have to "
-                "interpolate them per fragment to agree. Use interp='field', or "
-                "polygon_2d sections"
-            )
+            # Sampled first, as the field does. `_compile_loft` sends curve
+            # sections to `ops.loft_shape_curve`, which samples each section to
+            # its outline with the same helper and sample count as
+            # `_curve_to_polygon` and lofts the outlines with `loft_shape`; so
+            # the polygon shape-loft below is the same solid, PCHIP or linear.
+            # This was refused on the belief that the field interpolated the
+            # control points before sampling, which would differ under PCHIP;
+            # it never did (see `loft_shape_curve`'s docstring). A `$ref`
+            # control point is still refused, by `_curve_to_polygon`.
+            children = [self._curve_to_polygon(c) for c in children]
 
         outlines: list[list[Any]] = []
         for c in children:
