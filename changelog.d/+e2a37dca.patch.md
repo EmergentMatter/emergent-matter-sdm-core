@@ -1,0 +1,1 @@
+The validity audit now checks `annular_sector`: its half angle must lie strictly between 0 and pi (at pi the ring gets a seam, and past pi the formula draws a different solid), its inner radius must stay below its outer radius, and its outer radius and height must be positive. Its docstring now says where its value falls short of the distance.
