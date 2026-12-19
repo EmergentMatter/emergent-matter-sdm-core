@@ -23,7 +23,8 @@ magic       any other bare number: in a node slot, a vector, an extension payloa
 Coverage is ``ref + constant`` over ``ref + constant + magic``. Strings and booleans are not
 numbers and are skipped. So is a ``raster_field``'s grid: its origin, spacing and dims say where
 its samples are, so they are the field's data like the payload, and sdm-core requires them literal
-(the author has no param to put them in).
+(the author has no param to put them in). A ``polygon_2d``'s ``curves`` marks are edge indices,
+structure rather than dimensions, and are skipped too.
 """
 
 from __future__ import annotations
@@ -50,6 +51,9 @@ _EXPR_TYPES = frozenset({"num", "param", "unop", "binop", "reduce", "metric"})
 KINDS = ("ref", "constant", "neutral", "math", "magic")
 #: Primitives whose params are sampled data, not dimensions (see the module docstring).
 SAMPLED = frozenset({"raster_field"})
+#: Params that index into the node's own structure (``polygon_2d.curves`` lists edge indices), so
+#: their integers are not dimensions.
+STRUCTURAL_PARAMS = frozenset({"curves"})
 
 
 @dataclass(frozen=True)
@@ -181,6 +185,8 @@ class _Walker:
         here = f"{path}{{{label(n)}}}"
         data = n.get("type") == "primitive" and n.get("kind") in SAMPLED
         for key, x in n.items():
+            if key == "params" and isinstance(x, Mapping) and not data:
+                x = {k: v for k, v in x.items() if k not in STRUCTURAL_PARAMS}
             if key not in _STRUCTURAL and not (data and key == "params"):
                 self.value(x, f"{here}.{key}")
         for child, child_path in children(n, here):

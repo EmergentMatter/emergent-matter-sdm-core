@@ -28,7 +28,7 @@ from software_defined_matter.ports import Port, scalar_refs
 
 # The newest schema_version this package emits and validates against by
 # default. Distinct from the package's own version (0.3.0 today).
-LATEST_SCHEMA_VERSION = "0.7"
+LATEST_SCHEMA_VERSION = "0.8"
 
 # Fallback when a document's schema_version is missing or unrecognised.
 # 0.1's `schema_version` property is a permissive pattern rather than a
@@ -39,7 +39,7 @@ FALLBACK_SCHEMA_VERSION = "0.1"
 # Every version this package can load and validate. Absent `prior` /
 # `tolerance` means a delta at the authored value, so 0.1 and 0.2 documents
 # load unchanged; 0.3 is a pure superset.
-KNOWN_SCHEMA_VERSIONS = ("0.1", "0.2", "0.3", "0.4", "0.5", "0.6", "0.7")
+KNOWN_SCHEMA_VERSIONS = ("0.1", "0.2", "0.3", "0.4", "0.5", "0.6", "0.7", "0.8")
 
 # Capability -> the schema_version that introduced it; min_schema_version_for
 # takes the newest entry among the capabilities a part actually uses.
@@ -58,6 +58,8 @@ _CAPABILITY_MIN_VERSION: dict[str, str] = {
     "scale_axis": "0.6",
     # Any extension node: the kind itself is the extension's business, the node is the format's.
     "extension": "0.7",
+    # A polygon_2d outline that says which consecutive edges sample one curve.
+    "curve_marks": "0.8",
     "param_expr": "0.3",
     "prior_params": "0.3",
 }
@@ -977,6 +979,12 @@ def _capabilities_used(part: Part) -> set[str]:
                 used.add("trig_expr")
             if value.get("kind") in {"raster_field", "axis_ramp", "radial_hermite"}:
                 used.add(value["kind"])
+            if (
+                value.get("kind") == "polygon_2d"
+                and isinstance(value.get("params"), dict)
+                and "curves" in value["params"]
+            ):
+                used.add("curve_marks")
             if value.get("type") == "deform" and value.get("deform") in _CAPABILITY_MIN_VERSION:
                 used.add(value["deform"])
             if (
