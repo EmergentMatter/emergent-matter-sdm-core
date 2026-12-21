@@ -10,6 +10,7 @@ A point inside an earlier region and on a later region's surface therefore belon
 one, and coincident regions resolve by order. Material IDs and names never decide precedence.
 ``OUTSIDE`` marks a point no region includes. ``INDETERMINATE`` marks a point whose owner cannot be
 decided. Neither is a region index, so a consumer handles both before using an owner as an index.
+``owner_from_fields`` applies the same rule to regional fields a caller already holds.
 
 The owner is categorical and carries no derivative. The regional fields keep the values and the
 derivatives of the compiled closures. The query is declared for 64-bit JAX on the CPU.
@@ -30,6 +31,7 @@ __all__ = [
     "OUTSIDE",
     "MaterialPartitionEval",
     "compile_material_partition",
+    "owner_from_fields",
 ]
 
 #: The owner of a point that no region includes.
@@ -52,6 +54,42 @@ def _require_cpu_x64(entry: str) -> None:
         )
 
 
+def owner_from_fields(fields: Any) -> Any:
+    """Return the owning region's index at each point from the regional fields, int64.
+
+    ``fields`` is shaped ``(R, ...)``, region order first, as :meth:`MaterialPartitionEval.fields`
+    returns it, and the owners take its shape after the first axis. A region is eligible at a point
+    where its field is at or below zero, of either sign, with no tolerance. The last eligible
+    region in document order owns the point, and with none eligible the owner is ``OUTSIDE``. A NaN
+    in any regional field at the point makes its owner ``INDETERMINATE``, with no fallback to
+    another region. A field of -inf is eligible and a field of +inf is not. No derivative is
+    defined for the owner.
+
+    :meth:`MaterialPartitionEval.owner` is this rule applied to the query's fields. A caller that
+    reads the fields too calls :meth:`MaterialPartitionEval.fields` once and applies this function,
+    so its owners are the rule applied to the very values it holds, from one evaluation.
+
+    Raises:
+        TypeError: ``fields`` is not float64.
+        ValueError: outside 64-bit JAX on the CPU, or ``fields`` has no region axis or no region.
+    """
+    import jax.numpy as jnp
+
+    _require_cpu_x64("owner_from_fields")
+    fields = jnp.asarray(fields)
+    if fields.dtype != jnp.float64:
+        raise TypeError(f"owner_from_fields: fields must be float64, got {fields.dtype}")
+    if fields.ndim < 1 or fields.shape[0] < 1:
+        raise ValueError(
+            f"owner_from_fields: fields must have shape (R, ...) with R >= 1, got {fields.shape}"
+        )
+    index = jnp.arange(fields.shape[0], dtype=jnp.int64)
+    index = index.reshape(index.shape + (1,) * (fields.ndim - 1))
+    last = jnp.max(jnp.where(fields <= 0, index, OUTSIDE), axis=0)
+    owner = jnp.where(jnp.any(jnp.isnan(fields), axis=0), INDETERMINATE, last)
+    return owner.astype(jnp.int64)
+
+
 @dataclass(frozen=True, eq=False)
 class MaterialPartitionEval:
     """A compiled snapshot that names the material region owning each point.
@@ -71,6 +109,19 @@ class MaterialPartitionEval:
     A free vector traced under ``jax.jit``, ``jax.vmap`` or a derivative has no values to check
     when the call is built, so an invalid one gives ``INDETERMINATE`` for every owner and NaN
     for every field instead.
+
+    Every region is evaluated at every point: no stored bounding box is read and no point is
+    skipped. A call's time and memory therefore grow with the number of points and with each region
+    tree's own cost; an outline primitive such as ``polygon_2d`` or ``bspline_2d`` is evaluated at
+    each of its vertices for every point. A call outside any JAX transformation, its points and
+    free vector concrete arrays, can take no derivative: it evaluates the regions once, operation
+    by operation, as their closures would be, and compiles nothing after its first call at a shape.
+    A call under a transformation also builds the guarded path the fields' derivatives follow.
+    Under ``jax.jit`` that path is dropped from a program that takes no derivative, and the query
+    compiles once per batch shape and then costs about what the region closures cost under
+    ``jax.jit``, whose memory can be several times an eager call's. Under ``jax.vmap`` it is
+    evaluated with the values. An eager and a jitted evaluation of one region tree can differ in
+    the last bits.
     """
 
     region_names: tuple[str, ...]
@@ -108,11 +159,13 @@ class MaterialPartitionEval:
     def owner(self, points: Any, *, free_vec: Any = None) -> Any:
         """Return the owning region's index at each point, int64, with the points' leading shape.
 
-        A region is eligible at a point where its field is at or below zero, of either sign, with
-        no tolerance. The last eligible region in document order owns the point, and with none
-        eligible the owner is ``OUTSIDE``. A NaN in any regional field at the point makes its owner
-        ``INDETERMINATE``, with no fallback to another region. A field of -inf is eligible and a
-        field of +inf is not. No derivative is defined for the owner.
+        The owner is :func:`owner_from_fields` applied to the regional fields at the points: the
+        last region whose field is at or below zero, ``OUTSIDE`` where none is, and
+        ``INDETERMINATE`` where any field is NaN. For the same points and free vector, called the
+        same way (eagerly, under ``jax.jit`` or under ``jax.vmap``), ``owner(points)`` is
+        ``owner_from_fields(fields(points))`` bit for bit. An eager and a jitted evaluation can
+        differ in the last bits, so a caller that reads both calls :meth:`fields` once and applies
+        :func:`owner_from_fields`. No derivative is defined for the owner.
 
         Eligibility reads the float64 field values as computed. Where two regions share a face,
         roundoff can leave both fields just above zero at a point on it, and that point reads
@@ -124,15 +177,8 @@ class MaterialPartitionEval:
             TypeError: as :meth:`fields`.
             ValueError: as :meth:`fields`.
         """
-        import jax.numpy as jnp
-
         points, free_vec, valid = self._admit(points, free_vec, "MaterialPartitionEval.owner")
-        fields = self._fields(points, free_vec, valid)
-        index = jnp.arange(len(self._regions), dtype=jnp.int64)
-        index = index.reshape(index.shape + (1,) * (fields.ndim - 1))
-        last = jnp.max(jnp.where(fields <= 0, index, OUTSIDE), axis=0)
-        owner = jnp.where(jnp.any(jnp.isnan(fields), axis=0), INDETERMINATE, last)
-        return owner.astype(jnp.int64)
+        return owner_from_fields(self._fields(points, free_vec, valid))
 
     def _admit(self, points: Any, free_vec: Any, entry: str) -> tuple[Any, Any, Any]:
         """Check an entry's inputs; return them with the free vector's validity predicate."""
@@ -192,6 +238,10 @@ class MaterialPartitionEval:
         safe = jnp.where(finite[..., None], points, 0.0)
         raw = jnp.stack([region(safe, free_vec) for region in self._regions])
         values = jnp.where(finite & valid, raw, jnp.nan)
+        if not isinstance(points, jax.core.Tracer) and not isinstance(free_vec, jax.core.Tracer):
+            # Concrete points and free vector: no transformation reaches this call, so no
+            # derivative of it can be taken and the guarded path below is not built.
+            return values
 
         def evaluate(inputs: tuple[Any, Any]) -> Any:
             point, vector = inputs

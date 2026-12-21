@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import contextlib
 import dataclasses
+import logging
 import math
 from collections.abc import Callable, Iterator
 from typing import Any
@@ -32,7 +33,9 @@ from software_defined_matter.material_partition import (
     OUTSIDE,
     MaterialPartitionEval,
     compile_material_partition,
+    owner_from_fields,
 )
+from software_defined_matter.sdf.bbox import stored_bbox_status
 
 # The partition is declared for 64-bit JAX on the CPU.
 jax.config.update("jax_enable_x64", True)
@@ -824,3 +827,124 @@ def test_free_vector_admission_distinguishes_concrete_and_traced_captures() -> N
     for entry in (invalid_default.owner, invalid_default.fields):
         with pytest.raises(ValueError, match="'w' = 4.5 is outside its bounds"):
             jax.jit(entry)(points)
+
+
+# ---------------------------------------------------------------------------
+# A consumer's reads: the owner over the fields it reads, every point, any batch
+# ---------------------------------------------------------------------------
+
+
+def _rule(fields: Any) -> Any:
+    """The ownership rule in NumPy: the last region whose field is at or below zero."""
+    fields = np.asarray(fields)
+    index = np.arange(fields.shape[0]).reshape((-1,) + (1,) * (fields.ndim - 1))
+    last = np.max(np.where(fields <= 0, index, OUTSIDE), axis=0)
+    return np.where(np.any(np.isnan(fields), axis=0), INDETERMINATE, last)
+
+
+def _box_between(lo: float, hi: float) -> dict:
+    """A box over [lo, hi] in x, its center and half width computed from the two ends."""
+    tree = sdf_primitive("box", b=[(hi - lo) / 2.0, 1.0, 1.0])
+    return sdf_transform("translate", tree, t=[(lo + hi) / 2.0, 0.0, 0.0])
+
+
+def _shared_face_points() -> Any:
+    """Points on the face x = 0.7 two abutting boxes share, at three places on it.
+
+    The face itself first, then its four float64 neighbours on each side, then points 1e-15 to
+    2e-9 to each side of it.
+    """
+    xs = [0.7]
+    up = down = 0.7
+    for _ in range(4):
+        up, down = math.nextafter(up, math.inf), math.nextafter(down, -math.inf)
+        xs += [up, down]
+    xs += [0.7 + sign * offset for offset in (1e-15, 1e-12, 1e-9, 2e-9) for sign in (1.0, -1.0)]
+    return _points([[x, y, z] for x in xs for y, z in ((0.0, 0.0), (0.3, -0.6), (-0.85, 0.4))])
+
+
+def test_the_owner_is_the_rule_applied_to_the_fields_bit_for_bit_at_a_shared_face() -> None:
+    query = compile_material_partition(
+        _part([(1, "left", _box_between(0.2, 0.7)), (2, "right", _box_between(0.7, 3.7))])
+    )
+    points = _shared_face_points()
+    for owner, fields in (
+        (query.owner, query.fields),
+        (jax.jit(query.owner), jax.jit(query.fields)),
+        (jax.vmap(query.owner), lambda p: jax.vmap(query.fields)(p).T),
+    ):
+        values = fields(points)
+        # The rule as a function, against the rule written apart, on the fields read this way.
+        assert _same_bits(owner_from_fields(values), _rule(values))
+        assert _same_bits(jax.jit(owner_from_fields)(values), _rule(values))
+        assert _same_bits(owner(points), owner_from_fields(values))
+    fields, owners = np.asarray(query.fields(points)), np.asarray(query.owner(points))
+    # On the face itself roundoff leaves both fields above zero, so it reads OUTSIDE.
+    assert bool(np.all(fields[:, :3] > 0)) and owners[:3].tolist() == [OUTSIDE] * 3
+    # A zero band of 1e-9 would hand some of these points to another region.
+    banded = np.max(np.where(fields <= 1e-9, np.arange(2)[:, None], OUTSIDE), axis=0)
+    assert bool(np.any(banded != owners))
+
+
+def test_a_stored_box_is_not_read_and_no_point_is_skipped() -> None:
+    part = _part([(1, "solid", _sphere(2.0))])
+    part.metadata["bbox"] = [[10.0, 10.0, 10.0], [11.0, 11.0, 11.0]]
+    assert stored_bbox_status(part) == "unlabelled"
+    query = compile_material_partition(part)
+    rows = [[0.0, 0.0, 0.0], [1.5, 0.0, 0.0], [0.0, 0.0, 2.0], [3.0, 0.0, 0.0]]
+    assert not bool(np.any(np.all(np.asarray(rows) >= 10.0, axis=1)))  # none in the stored box
+    assert _owners(query, rows) == [0, 0, 0, OUTSIDE]
+    direct = _closures(query)(_points(rows), query.initial_free_vector())
+    assert _same_bits(query.fields(_points(rows)), direct)
+
+
+def test_a_batch_of_262144_points_is_one_call_and_equals_its_halves() -> None:
+    query = compile_material_partition(_nested(("A", "B")))
+    points = _points(np.random.default_rng(13).uniform(-4.0, 4.0, size=(262_144, 3)))
+    owner, fields = query.owner(points), query.fields(points)
+    assert owner.shape == (262_144,) and fields.shape == (2, 262_144)
+    for part in (slice(0, 131_072), slice(131_072, 262_144)):
+        assert _same_bits(query.owner(points[part]), owner[part])
+        assert _same_bits(query.fields(points[part]), fields[:, part])
+
+
+def test_owner_from_fields_follows_the_rule_on_handmade_fields_and_refuses_others() -> None:
+    nan, inf = math.nan, math.inf
+    fields = jnp.asarray(
+        [
+            [-1.0, 0.0, 1.0, -inf, 2.0, nan, 0.5, -0.0],
+            [1.0, 0.0, -1.0, inf, 3.0, -1.0, 0.25, 1.0],
+            [2.0, 5.0, 0.0, 1.0, 4.0, -1.0, 1e-300, 0.0],
+        ]
+    )
+    owners = owner_from_fields(fields)
+    assert np.asarray(owners).tolist() == [0, 1, 2, 0, OUTSIDE, INDETERMINATE, OUTSIDE, 2]
+    assert _same_bits(owners, _rule(fields))
+    assert _same_bits(owner_from_fields(fields.reshape(3, 2, 4)), owners.reshape(2, 4))
+    assert owner_from_fields(fields[:, 0]).shape == ()
+    with pytest.raises(TypeError, match="fields must be float64"):
+        owner_from_fields(fields.astype(jnp.float32))
+    for bad in (jnp.asarray(0.0), jnp.zeros((0, 4))):
+        with pytest.raises(ValueError, match=r"fields must have shape \(R, \.\.\.\)"):
+            owner_from_fields(bad)
+
+
+def _compile_log(caplog: pytest.LogCaptureFixture, call: Callable[[], Any]) -> list[str]:
+    """The compilations JAX logs while ``call`` runs."""
+    caplog.clear()
+    with jax.log_compiles(True):
+        jax.block_until_ready(call())
+    return [r.getMessage() for r in caplog.records if "ompil" in r.getMessage()]
+
+
+def test_a_later_eager_call_taking_no_derivative_compiles_nothing(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.WARNING)
+    query = compile_material_partition(_translated_cone())
+    points = _points(np.random.default_rng(17).uniform(-2.0, 2.0, size=(7, 3)))
+    # The log sees a compilation: a function jitted here for the first time.
+    assert _compile_log(caplog, lambda: jax.jit(lambda x: x * 3.0 + 1.25)(points))
+    for entry in (query.owner, query.fields, lambda p: owner_from_fields(query.fields(p))):
+        entry(points)  # the first call at this shape compiles what it needs
+        assert _compile_log(caplog, lambda entry=entry: entry(points)) == []
