@@ -113,15 +113,17 @@ class MaterialPartitionEval:
     Every region is evaluated at every point: no stored bounding box is read and no point is
     skipped. A call's time and memory therefore grow with the number of points and with each region
     tree's own cost; an outline primitive such as ``polygon_2d`` or ``bspline_2d`` is evaluated at
-    each of its vertices for every point. A call outside any JAX transformation, its points and
-    free vector concrete arrays, can take no derivative: it evaluates the regions once, operation
-    by operation, as their closures would be, and compiles nothing after its first call at a shape.
-    A call under a transformation also builds the guarded path the fields' derivatives follow.
-    Under ``jax.jit`` that path is dropped from a program that takes no derivative, and the query
-    compiles once per batch shape and then costs about what the region closures cost under
-    ``jax.jit``, whose memory can be several times an eager call's. Under ``jax.vmap`` it is
-    evaluated with the values. An eager and a jitted evaluation of one region tree can differ in
-    the last bits.
+    each of its vertices for every point. A call whose fields come out concrete arrays, as they do
+    outside any JAX transformation, can take no derivative: it evaluates the regions once,
+    operation by operation, as their closures would be, and compiles nothing after its first call
+    at a shape. A call whose fields are traced also builds the guarded path the fields' derivatives
+    follow, whether the trace reaches them through the points, the free vector or a value a region
+    tree holds: a tree built inside a derivative can hold a traced value, and its compiled closure
+    then holds it too. Under ``jax.jit`` that path is dropped from a program that takes no
+    derivative, and the query compiles once per batch shape and then costs about what the region
+    closures cost under ``jax.jit``, whose memory can be several times an eager call's. Under
+    ``jax.vmap`` it is evaluated with the values. An eager and a jitted evaluation of one region
+    tree can differ in the last bits.
     """
 
     region_names: tuple[str, ...]
@@ -238,9 +240,10 @@ class MaterialPartitionEval:
         safe = jnp.where(finite[..., None], points, 0.0)
         raw = jnp.stack([region(safe, free_vec) for region in self._regions])
         values = jnp.where(finite & valid, raw, jnp.nan)
-        if not isinstance(points, jax.core.Tracer) and not isinstance(free_vec, jax.core.Tracer):
-            # Concrete points and free vector: no transformation reaches this call, so no
-            # derivative of it can be taken and the guarded path below is not built.
+        if not isinstance(values, jax.core.Tracer):
+            # Concrete fields: no traced value reached them, through the points, the free vector
+            # or a value a region closure holds, so no derivative of this call can be taken and
+            # the guarded path below is not built.
             return values
 
         def evaluate(inputs: tuple[Any, Any]) -> Any:

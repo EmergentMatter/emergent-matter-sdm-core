@@ -24,6 +24,7 @@ from software_defined_matter import (
     MaterialRegion,
     Param,
     Part,
+    extensions,
     sdf_primitive,
     sdf_transform,
 )
@@ -35,6 +36,7 @@ from software_defined_matter.material_partition import (
     compile_material_partition,
     owner_from_fields,
 )
+from software_defined_matter.model import sdf_extension
 from software_defined_matter.sdf.bbox import stored_bbox_status
 
 # The partition is declared for 64-bit JAX on the CPU.
@@ -948,3 +950,44 @@ def test_a_later_eager_call_taking_no_derivative_compiles_nothing(
     for entry in (query.owner, query.fields, lambda p: owner_from_fields(query.fields(p))):
         entry(points)  # the first call at this shape compiles what it needs
         assert _compile_log(caplog, lambda entry=entry: entry(points)) == []
+
+
+def test_a_value_a_region_tree_holds_under_a_derivative_follows_the_guarded_closures() -> None:
+    """A tree built inside a derivative holds its traced value, and the call follows the guard.
+
+    The kind registered here holds ``h`` and evaluates sqrt(h |p|^2) - 1, whose derivative in ``h``
+    is 0/0 at the origin, where the value path evaluates a rejected sample before masking it.
+    """
+    kind = "test.root_scaled_ball"
+
+    def compile_kind(node: dict, ctx: Any) -> Callable[[Any, Any], Any]:
+        held = node["payload"]["h"]
+        return lambda p, free_vec: jnp.sqrt(held * jnp.sum(p * p, axis=-1)) - 1.0
+
+    assert extensions.register_extension(
+        extensions.ExtensionSpec(
+            id=kind,
+            versions=frozenset({1}),
+            dim=3,
+            compile=compile_kind,
+            bbox=lambda node, ctx: ((-1.0, -1.0, -1.0), (1.0, 1.0, 1.0)),
+            max_rate=lambda node, ctx: math.inf,
+        )
+    )
+    try:
+
+        def total(h: Any, points: Any) -> Any:
+            tree = sdf_extension(kind, 1, {"h": h}, sdf_primitive("sphere", r=1.0))
+            fields = compile_material_partition(_part([(1, "held", tree)])).fields(points)
+            return jnp.sum(jnp.where(jnp.isfinite(fields), fields, 0.0))
+
+        # d/dh of sqrt(h |p|^2) at h = 1 is |p|/2: 1.0 and 0.75 at the two admitted points.
+        expected = 1.75
+        assert _within_tolerance(
+            jax.grad(total)(1.0, _points([[2.0, 0, 0], [0, 1.5, 0]])), expected
+        )
+        for invalid in (math.nan, math.inf, -math.inf):
+            points = _points([[2.0, 0.0, 0.0], [invalid, 0.0, 0.0], [0.0, 1.5, 0.0]])
+            assert _within_tolerance(jax.grad(total)(1.0, points), expected)
+    finally:
+        extensions.unregister_extension(kind)
