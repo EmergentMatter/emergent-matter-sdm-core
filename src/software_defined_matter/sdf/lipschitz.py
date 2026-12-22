@@ -46,8 +46,12 @@ from software_defined_matter.sdf.bbox import (
     BBoxInferenceError,
     Interval,
     UnsupportedSDFNodeError,
+    _constant_matrix,
+    _interval_rotation_bbox,
+    _map_bbox,
     _scalar_abs_max,
     _scalar_interval,
+    _swept_rotation_bbox,
     _vec3,
     _vec_intervals,
     build_param_intervals,
@@ -95,14 +99,17 @@ def infer_sdf_max_rate(
     sampling box. It matters because ``twist`` and ``bend`` rotate space by an
     angle proportional to *the query point's* position, so how much they
     stretch depends on how far out you evaluate, not on how big the shape is.
-    Hermite ``twist_radial`` and ``twist_linear`` use the same query-domain
-    contract. They require ramp endpoints with a provably positive separation.
-    Without a domain, nonconstant twists return :data:`UNKNOWN`. Translation,
-    a rotation with constant parameters (``rotate_x``, ``rotate_y``,
-    ``rotate_z``, or a ``rotate_matrix`` that is a rotation) and nested query
-    rotations propagate conservative child domains; other transform wrappers
-    disable domain-sensitive bounds until their query-domain propagation is
-    supported. Domain-independent children keep their bounds.
+    Hermite ``twist_radial`` and ``twist_linear``, and ``taper_linear``, use the
+    same query-domain contract. They require ramp endpoints with a provably
+    positive separation. Without a domain, tapers and nonconstant twists return
+    :data:`UNKNOWN`. Translations, rotations (over the angle's whole interval)
+    and nested query rotations propagate conservative child domains; other
+    transform wrappers disable domain-sensitive bounds until their query-domain
+    propagation is supported. Domain-independent children keep their bounds.
+
+    ``rotate_matrix`` takes any constant matrix: a bound on the matrix's norm
+    multiplies the child's rate. A matrix with a live entry, or a zero one,
+    returns :data:`UNKNOWN`.
     A finite result bounds field variation, not deformation invertibility.
     """
     if domain is not None and (
@@ -206,90 +213,37 @@ def _checked_rate(node: dict[str, Any], rate: Any) -> float:
     return value
 
 
-_ROTATIONS = ("rotate_x", "rotate_y", "rotate_z", "rotate_matrix")
+def _matrix_rate(
+    node: dict[str, Any], intervals: dict[str, Interval], domain: BBox | None
+) -> float:
+    """Rate of a child evaluated at ``q = M p``, for any constant 3x3 matrix ``M``.
 
-#: How far a constant ``rotate_matrix`` may depart from a rotation (the larger of
-#: max |M^T M - I| and |det M - 1|) and still be treated as one. A general linear
-#: matrix would also need its norm as a factor, which the isometry rule in
-#: :func:`_transform_rate` does not apply, so it hands down no domain.
-_ROTATION_TOL = 1e-9
-
-
-def _constant(value: Any, intervals: dict[str, Interval]) -> float | None:
-    """A scalar's value when its interval is one finite point, else None."""
-    try:
-        lo, hi = _scalar_interval(value, intervals)
-    except BBoxInferenceError:  # unbounded or unsupported here: not a constant
-        return None
-    lo, hi = float(lo), float(hi)
-    return lo if (lo == hi and math.isfinite(lo)) else None
-
-
-def _rotation_error(m: list[list[float]]) -> float:
-    """The larger of max |(M^T M - I)_ij| and |det M - 1|: zero for a rotation."""
-    e = max(
-        abs(sum(m[k][i] * m[k][j] for k in range(3)) - (1.0 if i == j else 0.0))
-        for i in range(3)
-        for j in range(3)
+    By the chain rule the gradient in ``p`` is ``M^T`` times the child's, so the
+    child's rate is multiplied by at most the norm of ``M``. That norm squared
+    is the largest eigenvalue of ``M^T M``, which the largest absolute row sum
+    of ``M^T M`` bounds (Gershgorin). For a rotation or a reflection ``M^T M``
+    is the identity, so the child's rate carries through.
+    """
+    m = _constant_matrix(node["params"]["R"], intervals)
+    if m is None:
+        return UNKNOWN
+    gram = [[sum(row[i] * row[j] for row in m) for j in range(3)] for i in range(3)]
+    norm = math.sqrt(max(sum(abs(g) for g in row) for row in gram))
+    rate = norm * _node_rate(
+        node["child"], intervals, None if domain is None else _map_bbox(domain, m)
     )
-    det = (
-        m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1])
-        - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
-        + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0])
-    )
-    return max(e, abs(det - 1.0))
-
-
-def _query_rotation(
-    node: dict[str, Any], intervals: dict[str, Interval]
-) -> list[list[float]] | None:
-    """The 3 x 3 query map q = M p of a rotation node with constant parameters,
-    or None. The compiler evaluates the child at ``transforms.tf_rotate_*(p)``,
-    which is ``R @ p`` for the node's angle or matrix; glsl/lib.glsl's
-    ``tf_rotate_*`` mirror it."""
-    tf = node.get("transform")
-    params = node.get("params") or {}
-    if tf in ("rotate_x", "rotate_y", "rotate_z"):
-        a = _constant(params.get("angle"), intervals)
-        if a is None:
-            return None
-        c, s = math.cos(a), math.sin(a)
-        if tf == "rotate_x":
-            return [[1.0, 0.0, 0.0], [0.0, c, -s], [0.0, s, c]]
-        if tf == "rotate_y":
-            return [[c, 0.0, s], [0.0, 1.0, 0.0], [-s, 0.0, c]]
-        return [[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]]
-    if tf == "rotate_matrix":
-        rows = params.get("R")
-        if not isinstance(rows, (list, tuple)) or len(rows) != 3:
-            return None
-        m: list[list[float]] = []
-        for row in rows:
-            if not isinstance(row, (list, tuple)) or len(row) != 3:
-                return None
-            values = [_constant(v, intervals) for v in row]
-            if any(v is None for v in values):
-                return None
-            m.append([float(v) for v in values if v is not None])
-        return m if _rotation_error(m) <= _ROTATION_TOL else None
-    return None
-
-
-def _rotated_box(m: list[list[float]], domain: BBox) -> BBox:
-    """The box of the images under q = M p of the eight corners of ``domain``."""
-    (x0, y0, z0), (x1, y1, z1) = domain
-    pts = [(x, y, z) for x in (x0, x1) for y in (y0, y1) for z in (z0, z1)]
-    imgs = [tuple(m[i][0] * p[0] + m[i][1] * p[1] + m[i][2] * p[2] for i in range(3)) for p in pts]
-    return (
-        _vec3(min(q[i] for q in imgs) for i in range(3)),
-        _vec3(max(q[i] for q in imgs) for i in range(3)),
-    )
+    # A zero matrix gives a constant field, and a rate of 0 is no step or skip
+    # factor. The comparison also refuses 0 * inf.
+    return rate if 0.0 < rate < UNKNOWN else UNKNOWN
 
 
 def _transform_rate(
     node: dict[str, Any], intervals: dict[str, Interval], domain: BBox | None
 ) -> float:
     tf = node["transform"]
+    if tf == "rotate_matrix":
+        return _matrix_rate(node, intervals, domain)
+
     # A domain-sensitive child needs its query domain, not the parent's box.
     # Unhandled maps retain domain-independent rates but refuse local guesses.
     child_domain: BBox | None = None
@@ -299,17 +253,16 @@ def _transform_rate(
             _vec3(domain[0][i] - offsets[i][1] for i in range(3)),
             _vec3(domain[1][i] - offsets[i][0] for i in range(3)),
         )
-    elif domain is not None and tf in _ROTATIONS:
-        # A constant rotation queries its child at q = M p (_query_rotation), so
-        # the child is queried only on M D, which lies in the box of the images
-        # of D's eight corners. (bbox.py's _rotate_matrix_bbox maps the other
-        # way, the child's geometry by M^T.) The rotation keeps the rate (below),
-        # so the child's bound over that box is the transform's. A non-constant
-        # angle or matrix, or a matrix that is not a rotation, passes no domain,
-        # as before.
-        m = _query_rotation(node, intervals)
-        if m is not None:
-            child_domain = _rotated_box(m, domain)
+    elif domain is not None and tf in ("rotate_x", "rotate_y", "rotate_z"):
+        # The child is evaluated on the domain turned by every angle in the
+        # interval. bbox.py turns a solid, which moves by the inverse of its
+        # query rotation, hence the negated ends.
+        try:
+            lo, hi = _scalar_interval(node["params"]["angle"], intervals)
+        except BBoxInferenceError:
+            child_domain = _swept_rotation_bbox(domain, tf)
+        else:
+            child_domain = _interval_rotation_bbox(domain, tf, -hi, -lo)
     child = _node_rate(node["child"], intervals, child_domain)
 
     # Rigid motions, and the folds, are isometries: they move points around
@@ -319,7 +272,6 @@ def _transform_rate(
         "rotate_x",
         "rotate_y",
         "rotate_z",
-        "rotate_matrix",
         "repeat_inf",
         "repeat_finite",
         "canonical_sector_fold",

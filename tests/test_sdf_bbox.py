@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import math
 
+import jax.numpy as jnp
+import numpy as np
 import pytest
 
 from software_defined_matter import (
@@ -20,10 +22,12 @@ from software_defined_matter import (
 )
 from software_defined_matter.sdf.bbox import (
     UnboundedParamError,
+    UnsupportedExprError,
     UnsupportedSDFNodeError,
     infer_sdf_bbox,
     pad_bbox,
 )
+from software_defined_matter.sdf.compile import make_sdf_closure
 
 
 def _part_with_tree(tree, params=None):
@@ -98,6 +102,67 @@ def test_rotate_bbox_matches_query_rotation_convention():
     )
     lo, hi = infer_sdf_bbox(tree_m, _part_with_tree(tree_m))
     assert lo[1] <= -4.0 + 1e-6 and hi[1] >= -2.0 - 1e-6
+
+
+@pytest.mark.parametrize(
+    "matrix",
+    [
+        [[0.5, 0.0, 0.0], [0.0, 0.5, 0.0], [0.0, 0.0, 0.5]],
+        [[1.0, 0.5, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+        [[-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+        [[0.3, -1.2, 0.4], [0.9, 0.1, -0.7], [0.2, 0.5, 1.6]],
+    ],
+    ids=["halving", "shear", "reflection", "general"],
+)
+def test_a_matrix_bbox_fits_the_solid_the_field_describes(matrix):
+    """The child is evaluated at ``R @ p``, so the solid is the child's under the
+    inverse of ``R``. Its transpose is another map unless ``R`` is a rotation,
+    and the box it gives cuts the solid off."""
+    child = sdf_transform("translate", sdf_primitive("box", b=[1.0, 2.0, 0.5]), t=[3.0, -1.0, 0.5])
+    tree = sdf_transform("rotate_matrix", child, R=matrix)
+    part = _part_with_tree(tree)
+    faces = [(2.0, 4.0), (-3.0, 1.0), (0.0, 1.0)]
+    corners = np.array(np.meshgrid(*faces, indexing="ij")).reshape(3, -1)
+    solid = np.linalg.solve(matrix, corners).T
+    # The field itself says that these are the solid's corners.
+    field = make_sdf_closure(tree, part)(jnp.asarray(solid), jnp.zeros((0,)))
+    assert np.asarray(field) == pytest.approx(0.0, abs=1e-5)  # float32 roundoff
+    lo, hi = infer_sdf_bbox(tree, part)
+    assert lo == pytest.approx(solid.min(axis=0), rel=1e-12, abs=1e-12)
+    assert hi == pytest.approx(solid.max(axis=0), rel=1e-12, abs=1e-12)
+
+
+@pytest.mark.parametrize(
+    "matrix",
+    [
+        [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 0.0]],
+        # The second row is twice the first. In floating point the determinant
+        # rounds to a nonzero number.
+        [[0.2, 0.6, 0.1], [0.4, 1.2, 0.2], [0.5, 0.6, 1.0]],
+    ],
+    ids=["flat", "repeated-row"],
+)
+def test_a_singular_matrix_has_no_finite_bbox(matrix):
+    tree = sdf_transform("rotate_matrix", sdf_primitive("sphere", r=1.0), R=matrix)
+    with pytest.raises(UnsupportedSDFNodeError, match="Singular"):
+        infer_sdf_bbox(tree, _part_with_tree(tree))
+
+
+def test_a_matrix_with_a_live_entry_has_a_bbox_only_at_its_current_value():
+    r = [[make_param_ref("a"), 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
+    tree = sdf_transform("rotate_matrix", sdf_primitive("sphere", r=1.0), R=r)
+    part = _part_with_tree(tree, {"a": Param("a", 2.0, free=True, bounds=(0.5, 3.0))})
+    with pytest.raises(UnsupportedExprError, match="constant 3x3"):
+        infer_sdf_bbox(tree, part)
+    assert infer_sdf_bbox(tree, part, mode="values") == ((-0.5, -1.0, -1.0), (0.5, 1.0, 1.0))
+
+
+def test_an_angle_with_infinite_bounds_sweeps_the_full_turn():
+    child = sdf_transform("translate", sdf_primitive("sphere", r=1.0), t=[3.0, 0.0, 0.0])
+    tree = sdf_transform("rotate_z", child, angle=make_param_ref("a"))
+    part = _part_with_tree(tree, {"a": Param("a", 0.0, free=True, bounds=(-math.inf, math.inf))})
+    radius = math.hypot(4.0, 1.0)
+    assert infer_sdf_bbox(tree, part) == ((-radius, -radius, -1.0), (radius, radius, 1.0))
 
 
 def test_infer_bbox_from_sdf_writes_metadata_field():
