@@ -93,7 +93,8 @@ def infer_sdf_max_rate(
 
     ``mode`` follows :func:`software_defined_matter.sdf.bbox.infer_sdf_bbox`:
     ``'bounds'`` takes the worst case over each ``Param.bounds``, ``'values'``
-    evaluates at the params' current values.
+    evaluates at the params' current values. In ``'bounds'`` a derived param
+    without bounds that follows a live one is taken to reach any value.
 
     ``domain`` is the region the bound has to hold over: normally the caller's
     sampling box. It matters because ``twist`` and ``bend`` rotate space by an
@@ -120,12 +121,32 @@ def infer_sdf_max_rate(
     ):
         raise ValueError("Sampling domain must be a finite ordered 3-D box")
     intervals = build_param_intervals(part, mode=mode)
+    if mode == "bounds":
+        _unpin_derived(part, intervals)
     return _node_rate(tree, intervals, domain)
 
 
 # ---------------------------------------------------------------------------
 # Internal: recursive tree walk
 # ---------------------------------------------------------------------------
+
+
+def _unpin_derived(part: Part, intervals: dict[str, Interval]) -> None:
+    """Let every derived param that follows a live one take any value.
+
+    :func:`build_param_intervals` pins a derived param without bounds at its
+    cached value. That covers no other value of its inputs, and a rate bound
+    has to hold for them all.
+    """
+    from software_defined_matter.dsl.expr import expr_param_names
+
+    def pinned(name: str) -> bool:
+        lo, hi = intervals.get(name, (-math.inf, math.inf))
+        return lo == hi
+
+    for name in part.derived_order():  # inputs before outputs
+        if pinned(name) and not all(map(pinned, expr_param_names(part.params[name].expr))):
+            intervals[name] = (-math.inf, math.inf)
 
 
 def _node_rate(node: Any, intervals: dict[str, Interval], domain: BBox | None) -> float:

@@ -157,6 +157,15 @@ def test_a_matrix_with_a_live_entry_has_a_bbox_only_at_its_current_value():
     assert infer_sdf_bbox(tree, part, mode="values") == ((-0.5, -1.0, -1.0), (0.5, 1.0, 1.0))
 
 
+def test_an_infinite_side_reaches_only_the_axes_its_matrix_maps_it_to():
+    offset = [0.0, 0.0, make_param_ref("dz")]
+    child = sdf_transform("translate", sdf_primitive("sphere", r=1.0), t=offset)
+    quarter = [[1.0, 0.0, 0.0], [0.0, 0.0, -1.0], [0.0, 1.0, 0.0]]
+    tree = sdf_transform("rotate_matrix", child, R=quarter)
+    part = _part_with_tree(tree, {"dz": Param("dz", -1.0, free=True, bounds=(-math.inf, 0.0))})
+    assert infer_sdf_bbox(tree, part) == ((-1.0, -math.inf, -1.0), (1.0, 1.0, 1.0))
+
+
 def test_an_angle_with_infinite_bounds_sweeps_the_full_turn():
     child = sdf_transform("translate", sdf_primitive("sphere", r=1.0), t=[3.0, 0.0, 0.0])
     tree = sdf_transform("rotate_z", child, angle=make_param_ref("a"))

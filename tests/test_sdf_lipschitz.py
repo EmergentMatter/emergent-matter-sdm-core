@@ -596,6 +596,58 @@ def test_an_angle_without_finite_bounds_is_bounded_over_a_full_turn(bounds):
     assert bound == pytest.approx(1.0 + 0.6 * math.hypot(10.0, 50.0, 50.0), rel=1e-12)
 
 
+def _turned_by_derived(name):
+    """``_TWIST`` turned by ``name``, where c = -b, b = a / 2 and a is live, and
+    where f = -e and e is fixed."""
+    half_a = {"type": "binop", "op": "*", "lhs": make_param_ref("a"), "rhs": 0.5}
+    params = [
+        Param("c", 0.0, expr={"type": "unop", "op": "neg", "child": make_param_ref("b")}),
+        Param("b", 0.0, expr=half_a),
+        Param("a", 0.0, bounds=(-2.0, 2.0), free=True),
+        Param("f", 0.0, expr={"type": "unop", "op": "neg", "child": make_param_ref("e")}),
+        Param("e", 0.0),
+    ]
+    tree = sdf_transform("rotate_x", _TWIST, angle=make_param_ref(name))
+    return tree, _part(tree, params)
+
+
+def test_an_angle_derived_from_a_live_one_is_not_read_at_its_cached_value():
+    """The cached angle is 0, and the twist stretches most at pi/4, which c = -a / 2
+    reaches. The bound has to hold there, so the angle sweeps a full turn."""
+    tree, part = _turned_by_derived("c")
+    bound = infer_sdf_max_rate(tree, part, domain=_ASYMMETRIC)
+    assert _measured_over(_rotated("rotate_x", math.pi / 4, _TWIST), _ASYMMETRIC) <= bound
+    assert bound == pytest.approx(1.0 + 0.6 * math.hypot(10.0, 50.0, 50.0), rel=1e-12)
+
+
+def test_an_angle_derived_from_fixed_params_keeps_its_value():
+    tree, part = _turned_by_derived("f")
+    bound = infer_sdf_max_rate(tree, part, domain=_ASYMMETRIC)
+    assert bound == infer_sdf_max_rate(tree, part, domain=_ASYMMETRIC, mode="values")
+    assert bound == pytest.approx(1.0 + 0.6 * math.hypot(10.0, 50.0), rel=1e-12)
+
+
+def test_a_twist_rate_derived_from_a_live_param_is_bounded_only_at_its_value():
+    tree = _deform_tree("twist", {"k": make_param_ref("k")}, _PLANE_X)
+    live = Param("a", 0.1, bounds=(0.0, 1.0), free=True)
+    part = _part(tree, [live, Param("k", 0.1, expr=make_param_ref("a"))])
+    assert infer_sdf_max_rate(tree, part, domain=_ASYMMETRIC) == UNKNOWN
+    at_value = infer_sdf_max_rate(tree, part, domain=_ASYMMETRIC, mode="values")
+    assert at_value == pytest.approx(1.0 + 0.1 * math.hypot(10.0, 50.0), rel=1e-12)
+
+
+def test_a_zero_entry_ignores_an_infinite_side_of_the_domain():
+    """The offset can carry the query to any z, which the quarter turn makes the
+    twist's axis. Its plane sees x in [-2, 4] and y in [-3, 5] whatever z is."""
+    twist = _deform_tree("twist", {"k": 0.5})
+    quarter = [[1.0, 0.0, 0.0], [0.0, 0.0, -1.0], [0.0, 1.0, 0.0]]
+    turned = sdf_transform("rotate_matrix", twist, R=quarter)
+    tree = sdf_transform("translate", turned, t=[0.0, 0.0, make_param_ref("dz")])
+    part = _part(tree, [Param("dz", -1.0, bounds=(-math.inf, 0.0), free=True)])
+    bound = infer_sdf_max_rate(tree, part, domain=((-2.0, -3.0, -1.0), (4.0, 5.0, 6.0)))
+    assert bound == pytest.approx(1.0 + 0.5 * math.hypot(4.0, 5.0), rel=1e-12)
+
+
 @pytest.mark.parametrize(
     ("matrix", "rate"),
     [

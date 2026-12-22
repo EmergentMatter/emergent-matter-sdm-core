@@ -1163,7 +1163,11 @@ def _map_bbox(bbox: BBox, m: Sequence[Sequence[float]]) -> BBox:
     coordinate ranges over the sum of its terms' ranges. A corner attains it.
     """
     lo, hi = bbox
-    terms = [[sorted((a * lo[j], a * hi[j])) for j, a in enumerate(row)] for row in m]
+    terms = [
+        # A zero entry adds nothing, even over an infinite side, where 0 * inf is NaN.
+        [sorted((a * lo[j], a * hi[j])) if a else [0.0, 0.0] for j, a in enumerate(row)]
+        for row in m
+    ]
     return (
         _vec3(x[0] + y[0] + z[0] for x, y, z in terms),
         _vec3(x[1] + y[1] + z[1] for x, y, z in terms),
