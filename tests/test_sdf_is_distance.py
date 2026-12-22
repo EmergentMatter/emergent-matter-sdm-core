@@ -458,6 +458,20 @@ STRESS_VARIANTS.update(
                 },
                 31.0,
             ),
+            # Coarse zero-flank thread spanning several times the axial scale (#64).
+            (
+                {
+                    "r_root": 3.25,
+                    "depth": 16.0,
+                    "pitch": 8.15,
+                    "width": 3.5,
+                    "n_turns": 3.0,
+                    "phase": 0.0,
+                    "handedness": 1.0,
+                    "flank_deg": 0.0,
+                },
+                21.0,
+            ),
         ],
         "annular_sector": [
             # Small bore: with the old angle-based bound this over-reported by
@@ -530,7 +544,7 @@ KNOWN_UNDER_REPORTING: dict[str, str] = {
     "serpentine": "divided by the steepest centreline slope, so slow where it is flatter (#40)",
     "helix":      "the k_wall divisor that holds the wall rate to 1 at steep lead; see "
                   "KNOWN_BOUNDS",
-    "screw_thread": "the k_flank divisor that holds the rate to 1 at coarse lead",
+    "screw_thread": "the radial flank envelope that holds the rate to 1 at coarse lead",
 }
 
 # Primitives whose value is not a distance on the named side(s) of the surface:
@@ -545,7 +559,7 @@ KNOWN_NOT_DISTANCES: dict[str, tuple[frozenset[str], str]] = {
     "tri_prism":      (_OUTSIDE, "max of half-spaces: short near its edges outside (#38)"),
     "notch_hinge":    (_OUTSIDE, "box minus two cylinders: short near the notch rims (#38)"),
     "screw_thread":   (_BOTH, "max of half-planes in the tooth frame, short near the tooth "
-                              "corners (#38); and the k_flank divisor, short at the flanks"),
+                              "corners (#38); and the radial flank envelope at coarse lead"),
     "box_frame":      (_INSIDE, "union of three edge boxes: min is short inside (#37)"),
 }
 

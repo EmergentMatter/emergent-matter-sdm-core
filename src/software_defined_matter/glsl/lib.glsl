@@ -462,17 +462,87 @@ float sdf_screw_thread(vec3 p, float r_root, float depth, float pitch,
     float s = r - r_root;
     float half_w = 0.5 * width;
     float a = radians(0.5 * flank_deg);
+    float sa = sin(a);
+    float ca = cos(a);
+    const float PI = 3.141592653589793;
 
-    // A winning flank must satisfy (1 + sin(a)) (r_root-r) <= cos(a) pi r.
-    // Below r_lo the root wins, independently of tooth depth. Mirrors the
-    // proof and k_flank in sdf_shapes.screw_thread.
-    float h_axial = pitch / 6.28318530717958647;
-    float r_lo = r_root * (1.0 + sin(a)) / (1.0 + sin(a) + 3.141592653589793 * cos(a));
-    float ratio = abs(h_axial) / sqrt(r_lo * r_lo + h_axial * h_axial);
-    float climb = sin(a) + cos(a) * 3.141592653589793 * ratio * ratio * ratio;
-    float k_flank = max(1.0, sqrt(climb * climb + cos(a) * cos(a)));
+    // Tightened bore cutoff and sign-split radial envelope mirroring
+    // sdf_shapes.screw_thread term for term.
+    float h_abs = abs(pitch) / 6.28318530717958647;
+    float half_pos = max(half_w, 0.0);
+    float r1 = ((1.0 + sa) * r_root + ca * half_pos) / (1.0 + sa + PI * ca);
+    float r2 = r_root - ca * max(PI * h_abs - half_pos, 0.0) / (1.0 + sa);
+    float r_lo = min(r_root, max(r1, r2));
+    for (int it = 0; it < 2; ++it) {
+        float slope = PI * h_abs / sqrt(r_lo * r_lo + h_abs * h_abs);
+        float r_next = ((1.0 + sa) * r_root + ca * half_pos) / (1.0 + sa + ca * slope);
+        r_lo = min(r_root, max(r_lo, r_next));
+    }
 
-    float d = max(-s, (sin(a) * s + cos(a) * (abs(u) - half_w)) / k_flank);
+    float ratio0 = h_abs / sqrt(r_lo * r_lo + h_abs * h_abs);
+    float m0 = sa + ca * PI * ratio0 * ratio0 * ratio0;
+    float k0 = max(1.0, sqrt(m0 * m0 + ca * ca));
+    float inv_k0 = 1.0 / k0;
+
+    float ratioR = h_abs / sqrt(r_root * r_root + h_abs * h_abs);
+    float mr = sa + ca * PI * ratioR * ratioR * ratioR;
+    float kr = max(1.0, sqrt(mr * mr + ca * ca));
+    float inv_kr = 1.0 / kr;
+
+    float flank_raw = sa * s + ca * (abs(u) - half_w);
+    float f_pos_base = flank_raw * inv_k0;
+    float f_neg_base = flank_raw * inv_kr;
+
+    float r_mid = 0.5 * (r_lo + r_root);
+    float r_k1 = max(r_root, 2.5 * h_abs);
+    float r_k2 = max(r_root, 7.0 * h_abs);
+
+    float ratio_mid = h_abs / sqrt(r_mid * r_mid + h_abs * h_abs);
+    float m_mid = sa + ca * PI * ratio_mid * ratio_mid * ratio_mid;
+    float k_mid = max(1.0, sqrt(m_mid * m_mid + ca * ca));
+
+    float ratio_k1 = h_abs / sqrt(r_k1 * r_k1 + h_abs * h_abs);
+    float m_k1 = sa + ca * PI * ratio_k1 * ratio_k1 * ratio_k1;
+    float k_k1 = max(1.0, sqrt(m_k1 * m_k1 + ca * ca));
+
+    float ratio_k2 = h_abs / sqrt(r_k2 * r_k2 + h_abs * h_abs);
+    float m_k2 = sa + ca * PI * ratio_k2 * ratio_k2 * ratio_k2;
+    float k_k2 = max(1.0, sqrt(m_k2 * m_k2 + ca * ca));
+
+    float flank;
+    if (flank_raw >= 0.0) {
+        float g_pos = f_pos_base;
+        float c_mid = max(m0 - m_mid, 0.0) * inv_k0;
+        float h_mid = min(flank_raw * (1.0 / k_mid), f_pos_base + c_mid * max(r - r_mid, 0.0));
+        if (r > r_mid && h_mid >= g_pos) g_pos = h_mid;
+
+        float c_r = max(m0 - mr, 0.0) * inv_k0;
+        float h_r = min(flank_raw * inv_kr, f_pos_base + c_r * max(r - r_root, 0.0));
+        if (r > r_root && h_r >= g_pos) g_pos = h_r;
+
+        float c_k1 = max(m0 - m_k1, 0.0) * inv_k0;
+        float h_k1 = min(flank_raw * (1.0 / k_k1), f_pos_base + c_k1 * max(r - r_k1, 0.0));
+        if (r > r_k1 && h_k1 >= g_pos) g_pos = h_k1;
+
+        float c_k2 = max(m0 - m_k2, 0.0) * inv_k0;
+        float h_k2 = min(flank_raw * (1.0 / k_k2), f_pos_base + c_k2 * max(r - r_k2, 0.0));
+        if (r > r_k2 && h_k2 >= g_pos) g_pos = h_k2;
+
+        flank = g_pos;
+    } else {
+        float g_neg = f_neg_base;
+        float c_neg = (mr + sa) * inv_kr;
+
+        float h_k1 = max(flank_raw * (1.0 / k_k1), f_neg_base - c_neg * max(r - r_k1, 0.0));
+        if (r > r_k1 && h_k1 <= g_neg) g_neg = h_k1;
+
+        float h_k2 = max(flank_raw * (1.0 / k_k2), f_neg_base - c_neg * max(r - r_k2, 0.0));
+        if (r > r_k2 && h_k2 <= g_neg) g_neg = h_k2;
+
+        flank = g_neg;
+    }
+
+    float d = max(-s, flank);
     d = max(d, s - depth);
     return max(d, abs(p.z) - 0.5 * n_turns * abs(pitch));
 }
