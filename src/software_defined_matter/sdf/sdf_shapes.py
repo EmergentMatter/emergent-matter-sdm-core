@@ -885,7 +885,7 @@ def uneven_capsule_2d(p, r1, r2, h):
     )
 
 
-def polygon_2d(p, vertices):
+def polygon_2d(p, vertices, curves=None):
     """2-D exact signed distance to a simple closed polygon (Inigo Quilez).
 
     The polygon may be convex or non-convex, but must be simple (non
@@ -907,6 +907,11 @@ def polygon_2d(p, vertices):
             by an adjacent real edge), so it doesn't change ``min(d_i)``.
             Its ray-crossing test also contributes zero flips. Net effect:
             including the closing vertex is a no-op.
+        curves: Optional ``[[first, count], ...]`` marking which consecutive
+            edges sample one smooth curve (see
+            :mod:`software_defined_matter.sdf.curves`). Accepted so the call
+            matches the wire contract, and ignored: the distance does not
+            depend on it.
 
     Notes:
         Distance: ``min_i  d(p, edge_i)``, minimum perpendicular distance

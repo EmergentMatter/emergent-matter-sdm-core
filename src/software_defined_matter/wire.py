@@ -44,6 +44,9 @@ from software_defined_matter.model import ALLOWED_UNITS, PRIOR_DISTS, Constraint
 #:   point_list  - a variable-length array of ``vec2`` or ``vec3`` points
 #:   scalar_list - a variable-length array of ``scalar`` entries with no
 #:                 fixed point-dimension (only ``loft``'s ``z``)
+#:   int_pair_list - a variable-length array of ``[first, count]`` pairs of
+#:                 literal integers, never ``$ref`` leaves (only
+#:                 ``polygon_2d``'s ``curves``)
 #:   string      - a literal string, never a ``$ref`` leaf
 #:   bool        - a literal boolean, never a ``$ref`` leaf
 #:   object      - a free-form JSON object, validated elsewhere (or not
@@ -65,6 +68,7 @@ WireShape = Literal[
     "mat3",
     "point_list",
     "scalar_list",
+    "int_pair_list",
     "string",
     "bool",
     "object",
@@ -77,7 +81,7 @@ WIRE_SHAPES: tuple[WireShape, ...] = get_args(WireShape)
 #: with ``model.KNOWN_SCHEMA_VERSIONS`` by ``test_wire_contract.py``, not by
 #: import, so this module never needs the version-ordering machinery in
 #: ``model.py`` to describe a static fact about when a field was added.
-SchemaVersion = Literal["0.1", "0.2", "0.3", "0.4", "0.5", "0.6", "0.7"]
+SchemaVersion = Literal["0.1", "0.2", "0.3", "0.4", "0.5", "0.6", "0.7", "0.8"]
 SCHEMA_VERSIONS: tuple[SchemaVersion, ...] = get_args(SchemaVersion)
 
 #: Versioned additions inside static kinematics schema definitions.
@@ -500,6 +504,7 @@ PRIMITIVES: dict[str, NodeSpec] = {
     )),
     "polygon_2d": NodeSpec("polygon_2d", "primitive", dim=2, params=(
         ParamSpec("vertices", True, "point_list", point_dim=2, min_points=3),
+        ParamSpec("curves", False, "int_pair_list", ref_ok=False, since="0.8"),
     )),
     "bezier_2d": NodeSpec("bezier_2d", "primitive", dim=2, params=(
         ParamSpec("control_points", True, "point_list", point_dim=2, min_points=6, multiple_of=3),

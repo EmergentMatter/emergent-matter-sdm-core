@@ -442,6 +442,13 @@ def _validate_params(
                 f"{path}.params.{pspec.name}",
                 expected_dim,
             )
+    if spec.name == "polygon_2d" and "curves" in raw:
+        from software_defined_matter.sdf.curves import normalize_curves
+
+        try:
+            normalize_curves(raw["curves"], len(raw["vertices"]))
+        except ValueError as exc:
+            raise SemanticValidationError(f"{path}.params.{exc}") from None
 
 
 def _payload_within_limits(value: Any) -> bool:
@@ -661,6 +668,20 @@ def _validate_value(
             _validate_scalar_leaf(
                 v, ref_ok=pspec.ref_ok, known_params=known_params, path=f"{path}[{i}]"
             )
+        return
+
+    if shape == "int_pair_list":
+        if not isinstance(value, (list, tuple)):
+            raise SemanticValidationError(f"{path}: expected a list of [first, count] pairs")
+        for i, pair in enumerate(value):
+            if (
+                not isinstance(pair, (list, tuple))
+                or len(pair) != 2
+                or any(isinstance(v, bool) or not isinstance(v, int) for v in pair)
+            ):
+                raise SemanticValidationError(
+                    f"{path}[{i}]: expected a [first, count] pair of integers, got {pair!r}"
+                )
         return
 
     if shape == "point_list":
