@@ -257,6 +257,10 @@ def test_shallow_coarse_thread_bounds_the_flank_deep_in_the_bore():
         (2.0, 0.1, 12.0, 1.0, 0.0, 1.0),
         (2.0, 0.1, 12.0, 1.0, 180.0, 1.0),
         (2e-7, 1e-8, 12e-7, 1e-7, 60.0, 1.0),
+        (3.25, 16.0, 8.15, 3.5, 0.0, 1.0),
+        (2.0, 10.0, 12.0, 5.0, 120.0, 1.0),
+        (2.0, 10.0, 12.0, 5.0, 150.0, 1.0),
+        (2.0, 2.0, 8.0, 12.0, 60.0, 1.0),
     ],
     ids=[
         "shallow",
@@ -267,6 +271,10 @@ def test_shallow_coarse_thread_bounds_the_flank_deep_in_the_bore():
         "zero-angle",
         "flat-angle",
         "small-scale",
+        "deep-zero-flank",
+        "steep-120",
+        "steep-150",
+        "wide-tooth",
     ],
 )
 def test_thread_rate_is_bounded_from_axis_through_flanks_and_crest(
@@ -317,26 +325,122 @@ def test_thread_rate_is_bounded_from_axis_through_flanks_and_crest(
 def test_thread_flank_divisor_keeps_parameter_gradients_consistent():
     from software_defined_matter.sdf.sdf_shapes import screw_thread
 
-    def value(params):
-        return screw_thread(
-            jnp.array([2.0, 0.0, 1.5]),
-            r_root=params[0],
-            depth=0.1,
-            pitch=params[1],
-            width=1.0,
-            n_turns=2.0,
-        )
+    # Cover bore, root, outer flank (zero-flank coarse thread), fine thread
+    # where r_root exceeds all h-based knots, and exact F == 0 on the flank.
+    r_surf = 12.0
+    pitch_surf = 8.15
+    width_surf = 3.5
+    half_surf = 0.5 * width_surf
+    lead_surf = 2.0 * np.pi * r_surf
+    z_surf = half_surf * np.sqrt(lead_surf**2 + pitch_surf**2) / lead_surf
 
-    params = jnp.array([2.0, 12.0])
-    gradient = jax.jit(jax.grad(value))(params)
+    cases = [
+        ("bore", jnp.array([2.0, 0.0, 1.5]), jnp.array([2.0, 12.0, 1.0, 60.0]), 0.1),
+        ("outer-pos", jnp.array([14.0, 0.0, 3.0]), jnp.array([3.25, 8.15, 3.5, 0.0]), 21.85),
+        ("outer-neg", jnp.array([14.0, 0.0, 0.5]), jnp.array([3.25, 8.15, 3.5, 0.0]), 21.85),
+        ("fine-outer", jnp.array([28.0, 0.0, 1.0]), jnp.array([27.0, 3.0, 2.6, 60.0]), 1.84),
+        (
+            "exact-zero-flank",
+            jnp.array([r_surf, 0.0, z_surf]),
+            jnp.array([3.25, 8.15, 3.5, 0.0]),
+            21.85,
+        ),
+    ]
     step = 2e-3
-    offsets = step * jnp.eye(2)
-    finite_difference = (jax.vmap(value)(params + offsets) - jax.vmap(value)(params - offsets)) / (
-        2 * step
+    offsets = step * jnp.eye(4)
+
+    for label, point, params, depth in cases:
+
+        def value(th, pt=point, dp=depth):
+            return screw_thread(
+                pt,
+                r_root=th[0],
+                depth=dp,
+                pitch=th[1],
+                width=th[2],
+                n_turns=4.0,
+                flank_deg=th[3],
+            )
+
+        gradient = jax.jit(jax.grad(value))(params)
+        finite_difference = (
+            jax.vmap(value)(params + offsets) - jax.vmap(value)(params - offsets)
+        ) / (2 * step)
+        assert bool(jnp.all(jnp.isfinite(gradient))), label
+        # Float32 subtraction amplified by the finite-difference step.
+        np.testing.assert_allclose(gradient, finite_difference, atol=3e-4, rtol=2e-3, err_msg=label)
+
+
+def test_coarse_zero_flank_thread_stays_close_to_unit_rate_away_from_bore():
+    """Issue #64: coarse zero-flank thread stays near true helical distance outside the bore."""
+    from software_defined_matter.sdf.sdf_shapes import screw_thread
+
+    r_root, depth, pitch, width, n_turns = 3.25, 21.85, 8.15, 3.5, 4.0
+    radii = np.linspace(9.0, 19.0, 41)
+    offsets = np.linspace(-0.45 * pitch, 0.45 * pitch, 37)
+    r_grid, z_grid = np.meshgrid(radii, offsets, indexing="ij")
+    pts = jnp.asarray(
+        np.stack([r_grid, np.zeros_like(r_grid), z_grid], axis=-1).reshape(-1, 3),
+        dtype=jnp.float32,
     )
-    assert bool(jnp.all(jnp.isfinite(gradient)))
-    # Float32 subtraction amplified by the finite-difference step.
-    np.testing.assert_allclose(gradient, finite_difference, atol=2e-4, rtol=1e-3)
+
+    d = np.asarray(
+        screw_thread(
+            pts,
+            r_root=r_root,
+            depth=depth,
+            pitch=pitch,
+            width=width,
+            n_turns=n_turns,
+            flank_deg=0.0,
+        )
+    )
+    # Unscaled perpendicular flank distance at azimuth 0 (well inside axial and radial bounds).
+    lead = 2.0 * np.pi * r_grid.reshape(-1)
+    u = z_grid.reshape(-1) * lead / np.sqrt(lead**2 + pitch**2)
+    f_raw = np.abs(u) - 0.5 * width
+    mask = np.abs(f_raw) > 0.25
+    ratios = d[mask] / f_raw[mask]
+    assert float(np.min(ratios)) > 0.985
+    assert float(np.max(ratios)) <= 1.0 + 1e-6
+
+
+def test_thread_reverse_over_reverse_parameter_gradient_is_finite():
+    """Reverse-over-reverse through |grad_p screw_thread| stays finite."""
+    from software_defined_matter.sdf.sdf_shapes import screw_thread
+
+    pts = jnp.asarray(
+        [
+            [10.0, 0.0, 1.8],
+            [12.0, 1.0, 2.2],
+            [15.0, -2.0, 0.5],
+            [6.0, 3.0, 1.0],
+        ],
+        dtype=jnp.float32,
+    )
+
+    def smoothed_delta_loss(th):
+        def scalar(p):
+            return screw_thread(
+                p,
+                r_root=th[0],
+                depth=21.85,
+                pitch=th[1],
+                width=th[2],
+                n_turns=4.0,
+                flank_deg=th[3],
+            )
+
+        vals = jax.vmap(scalar)(pts)
+        grads = jax.vmap(jax.grad(scalar))(pts)
+        grad_norm = jnp.sqrt(jnp.sum(grads**2, axis=-1) + 1e-12)
+        eps = 0.5
+        delta = jnp.exp(-0.5 * (vals / eps) ** 2) / (eps * jnp.sqrt(2.0 * jnp.pi))
+        return jnp.sum(delta * grad_norm)
+
+    params = jnp.array([3.25, 8.15, 3.5, 0.0], dtype=jnp.float32)
+    g = jax.jit(jax.grad(smoothed_delta_loss))(params)
+    assert bool(jnp.all(jnp.isfinite(g)))
 
 
 def test_bbox_is_tight():

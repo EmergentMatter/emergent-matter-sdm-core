@@ -1168,6 +1168,9 @@ _REVALUED = {
     "screw_thread-shallow-coarse": (
         sdf_primitive("screw_thread", r_root=2.0, depth=0.1, pitch=12.0, width=1.0,
                       n_turns=2.0, phase=0.0, handedness=1.0, flank_deg=60.0), 4.5),
+    "screw_thread-deep-zero-flank": (
+        sdf_primitive("screw_thread", r_root=3.25, depth=16.0, pitch=8.15, width=3.5,
+                      n_turns=3.0, phase=0.0, handedness=1.0, flank_deg=0.0), 21.0),
     "sweep-open-ends-inside": (
         sdf_sweep(sdf_primitive("circle_2d", r=0.5),
                   [[-1.5, -1.0, 0.0], [1.0, -1.0, 0.0], [1.0, 1.5, 0.0]],
