@@ -752,9 +752,12 @@ float sdf_annular_sector(vec3 p, float inner_r, float outer_r,
     // Distance to the two bounding half-planes, not abs(theta) - half_angle:
     // an angle is not a length (theta changes at rate 1/r, so the old form
     // over-reported by 1/inner_r near the bore). Both planes pass through the
-    // Z axis, so the unit-normal dot products are exact distances.
+    // Z axis, so each unit-normal dot product is the exact distance to its plane.
     // A sector up to pi/2 is the intersection of the two half-spaces; beyond
-    // pi/2 it wraps and becomes their union.
+    // pi/2 it wraps and becomes their union. The result is a bound: short
+    // outside near the edges and, past pi/2, short inside as half_angle nears
+    // pi. half_angle must stay below pi: at pi the planes coincide and leave a
+    // seam, and past it this is a different solid (sdf_shapes.annular_sector).
     float s_a = sin(half_angle);
     float c_a = cos(half_angle);
     float d_plane_pos = -s_a * p.x + c_a * p.y;

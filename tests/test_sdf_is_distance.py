@@ -466,6 +466,9 @@ STRESS_VARIANTS.update(
             # Reflex sector: the wedge wraps past pi/2 and becomes a union of the
             # two bounding half-spaces rather than an intersection.
             ({"inner_r": 1.0, "outer_r": 3.0, "half_angle": 2.5, "height": 2.0}, 5.0),
+            # Reflex and near pi: each bounding plane runs on past the Z axis into
+            # the material, where it is no surface, so the value is short inside.
+            ({"inner_r": 1.0, "outer_r": 3.0, "half_angle": 3.0, "height": 2.0}, 5.0),
         ],
         # Angle vectors twice unit length, as an optimiser leaves them: the
         # conftest angles (120 and 50 deg) scaled by 2. Before normalisation,
@@ -541,7 +544,8 @@ KNOWN_NOT_DISTANCES: dict[str, tuple[frozenset[str], str]] = {
     "bellows":        (_BOTH, "a scaled radial offset, not a closest-point distance (#40)"),
     "serpentine":     (_BOTH, "a scaled vertical offset, not a closest-point distance (#40)"),
     "helix":          (_BOTH, "tangent-line tube; see KNOWN_BOUNDS"),
-    "annular_sector": (_OUTSIDE, "max of half-spaces: short near its edges outside (#38)"),
+    "annular_sector": (_BOTH, "max of half-spaces: short near its edges outside (#38); and "
+                              "reflex near pi, short inside where a plane runs past the axis"),
     "tri_prism":      (_OUTSIDE, "max of half-spaces: short near its edges outside (#38)"),
     "notch_hinge":    (_OUTSIDE, "box minus two cylinders: short near the notch rims (#38)"),
     "screw_thread":   (_BOTH, "max of half-planes in the tooth frame, short near the tooth "
