@@ -48,25 +48,31 @@ def tf_scale(p, s):
 
 
 def tf_rotate_x(p, angle):
+    """Rotate query points by ``angle`` about +X (turns the child shape by ``-angle``)."""
     c, s = jnp.cos(angle), jnp.sin(angle)
     R = jnp.array([[1, 0, 0], [0, c, -s], [0, s, c]])
     return p @ R.T
 
 
 def tf_rotate_y(p, angle):
+    """Rotate query points by ``angle`` about +Y (turns the child shape by ``-angle``)."""
     c, s = jnp.cos(angle), jnp.sin(angle)
     R = jnp.array([[c, 0, s], [0, 1, 0], [-s, 0, c]])
     return p @ R.T
 
 
 def tf_rotate_z(p, angle):
+    """Rotate query points by ``angle`` about +Z (turns the child shape by ``-angle``)."""
     c, s = jnp.cos(angle), jnp.sin(angle)
     R = jnp.array([[c, -s, 0], [s, c, 0], [0, 0, 1]])
     return p @ R.T
 
 
 def tf_rotate(p, R):
-    """Arbitrary rotation via a 3x3 matrix R."""
+    """Map query points to ``R @ p`` via a 3x3 matrix ``R``.
+
+    For a rotation matrix ``R``, the child shape turns by ``R.T``.
+    """
     return p @ jnp.asarray(R).T
 
 

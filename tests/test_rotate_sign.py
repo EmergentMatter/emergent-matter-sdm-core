@@ -39,6 +39,7 @@ def _value_at(tree: dict, point: tuple[float, float, float]) -> float:
         ("rotate_z", {"angle": QUARTER}, (2.0, 0.0, 0.0), (0.0, -2.0, 0.0), (0.0, 2.0, 0.0)),
         ("rotate_matrix", {"R": R_Z_QUARTER}, (2.0, 0.0, 0.0), (0.0, -2.0, 0.0), (0.0, 2.0, 0.0)),
     ],
+    ids=["rotate_x", "rotate_y", "rotate_z", "rotate_matrix"],
 )
 def test_a_positive_quarter_turn_turns_the_shape_by_minus_a_quarter(
     transform: str,
