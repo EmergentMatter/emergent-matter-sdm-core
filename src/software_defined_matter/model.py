@@ -661,7 +661,12 @@ class Part:
         name (str): Identifier.
         params (dict[str, Param]): The part's design variables, keyed by name.
         materials (list[MaterialRegion]): Evaluated in order; later entries
-            override earlier ones where they overlap.
+            override earlier ones where they overlap. A region includes its
+            zero surface, and of the regions that include a point the last one
+            owns it: a point inside an earlier region and on a later region's
+            surface belongs to the later one, and coincident regions resolve
+            by order, never by material ID or name.
+            ``material_partition.compile_material_partition`` names that owner.
         ports (list[Port]): Interface ports.
         objectives (list[Objective]): Terms to minimise or maximise.
         constraints (list[Constraint]): Feasibility conditions.
