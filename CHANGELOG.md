@@ -2,6 +2,12 @@
 
 <!-- towncrier release notes start -->
 
+## 1.5.2 (2026-12-22)
+
+### Patch
+
+- `sdf_transform`'s docstring now states which way the rotations turn a shape: `rotate_x`, `rotate_y` and `rotate_z` evaluate their child at the query point turned by `angle`, so the shape turns by `-angle` (a body at +x under `rotate_z` with `angle=pi/2` lands at -y), and `rotate_matrix` turns it by `R`'s transpose. A test pins the convention on the compiled field.
+
 ## 1.5.1 (2026-12-15)
 
 ### Patch
