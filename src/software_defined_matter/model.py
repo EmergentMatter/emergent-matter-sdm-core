@@ -1161,8 +1161,13 @@ def sdf_transform(transform: str, child: SDFTree, **kwargs: Any) -> SDFTree:
       - ``translate`` (takes ``t``: 3-vector)
       - ``scale`` (takes ``s``: scalar)
       - ``rotate_x`` / ``rotate_y`` / ``rotate_z`` (take ``angle`` in
-        radians)
-      - ``rotate_matrix`` (takes ``R``: 3x3 matrix)
+        radians). The child is evaluated at the query point turned by
+        ``angle``, right-handed about the axis, so the shape turns by
+        ``-angle``: under ``rotate_z`` with ``angle=pi/2`` a body at +x
+        lands at -y. To turn a shape by ``a``, pass ``angle=-a``.
+      - ``rotate_matrix`` (takes ``R``: 3x3 matrix). The child is
+        evaluated at ``R @ p``, so for a rotation matrix ``R``, the
+        shape turns by ``R.T``.
       - ``canonical_sector_fold``: N-fold rotational symmetry about the
         Z axis. Takes ``n_sectors``, and optionally ``centered``
         (fold into ``[-sector/2, sector/2)``) and ``phase_frac``.
