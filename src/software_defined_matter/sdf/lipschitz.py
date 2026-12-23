@@ -43,10 +43,15 @@ from typing import TYPE_CHECKING, Any
 
 from software_defined_matter.sdf.bbox import (
     BBox,
+    BBoxInferenceError,
     Interval,
     UnsupportedSDFNodeError,
+    _constant_matrix,
+    _interval_rotation_bbox,
+    _map_bbox,
     _scalar_abs_max,
     _scalar_interval,
+    _swept_rotation_bbox,
     _vec3,
     _vec_intervals,
     build_param_intervals,
@@ -88,18 +93,24 @@ def infer_sdf_max_rate(
 
     ``mode`` follows :func:`software_defined_matter.sdf.bbox.infer_sdf_bbox`:
     ``'bounds'`` takes the worst case over each ``Param.bounds``, ``'values'``
-    evaluates at the params' current values.
+    evaluates at the params' current values. In ``'bounds'`` a derived param
+    without bounds that follows a live one is taken to reach any value.
 
     ``domain`` is the region the bound has to hold over: normally the caller's
     sampling box. It matters because ``twist`` and ``bend`` rotate space by an
     angle proportional to *the query point's* position, so how much they
     stretch depends on how far out you evaluate, not on how big the shape is.
-    Hermite ``twist_radial`` and ``twist_linear`` use the same query-domain
-    contract. They require ramp endpoints with a provably positive separation.
-    Without a domain, nonconstant twists return :data:`UNKNOWN`. Translation
+    Hermite ``twist_radial`` and ``twist_linear``, and ``taper_linear``, use the
+    same query-domain contract. They require ramp endpoints with a provably
+    positive separation. Without a domain, tapers and nonconstant twists return
+    :data:`UNKNOWN`. Translations, rotations (over the angle's whole interval)
     and nested query rotations propagate conservative child domains; other
     transform wrappers disable domain-sensitive bounds until their query-domain
     propagation is supported. Domain-independent children keep their bounds.
+
+    ``rotate_matrix`` takes any constant matrix: a bound on the matrix's norm
+    multiplies the child's rate. A matrix with a live entry, or a zero one,
+    returns :data:`UNKNOWN`.
     A finite result bounds field variation, not deformation invertibility.
     """
     if domain is not None and (
@@ -110,12 +121,32 @@ def infer_sdf_max_rate(
     ):
         raise ValueError("Sampling domain must be a finite ordered 3-D box")
     intervals = build_param_intervals(part, mode=mode)
+    if mode == "bounds":
+        _unpin_derived(part, intervals)
     return _node_rate(tree, intervals, domain)
 
 
 # ---------------------------------------------------------------------------
 # Internal: recursive tree walk
 # ---------------------------------------------------------------------------
+
+
+def _unpin_derived(part: Part, intervals: dict[str, Interval]) -> None:
+    """Let every derived param that follows a live one take any value.
+
+    :func:`build_param_intervals` pins a derived param without bounds at its
+    cached value. That covers no other value of its inputs, and a rate bound
+    has to hold for them all.
+    """
+    from software_defined_matter.dsl.expr import expr_param_names
+
+    def pinned(name: str) -> bool:
+        lo, hi = intervals.get(name, (-math.inf, math.inf))
+        return lo == hi
+
+    for name in part.derived_order():  # inputs before outputs
+        if pinned(name) and not all(map(pinned, expr_param_names(part.params[name].expr))):
+            intervals[name] = (-math.inf, math.inf)
 
 
 def _node_rate(node: Any, intervals: dict[str, Interval], domain: BBox | None) -> float:
@@ -203,10 +234,37 @@ def _checked_rate(node: dict[str, Any], rate: Any) -> float:
     return value
 
 
+def _matrix_rate(
+    node: dict[str, Any], intervals: dict[str, Interval], domain: BBox | None
+) -> float:
+    """Rate of a child evaluated at ``q = M p``, for any constant 3x3 matrix ``M``.
+
+    By the chain rule the gradient in ``p`` is ``M^T`` times the child's, so the
+    child's rate is multiplied by at most the norm of ``M``. That norm squared
+    is the largest eigenvalue of ``M^T M``, which the largest absolute row sum
+    of ``M^T M`` bounds (Gershgorin). For a rotation or a reflection ``M^T M``
+    is the identity, so the child's rate carries through.
+    """
+    m = _constant_matrix(node["params"]["R"], intervals)
+    if m is None:
+        return UNKNOWN
+    gram = [[sum(row[i] * row[j] for row in m) for j in range(3)] for i in range(3)]
+    norm = math.sqrt(max(sum(abs(g) for g in row) for row in gram))
+    rate = norm * _node_rate(
+        node["child"], intervals, None if domain is None else _map_bbox(domain, m)
+    )
+    # A zero matrix gives a constant field, and a rate of 0 is no step or skip
+    # factor. The comparison also refuses 0 * inf.
+    return rate if 0.0 < rate < UNKNOWN else UNKNOWN
+
+
 def _transform_rate(
     node: dict[str, Any], intervals: dict[str, Interval], domain: BBox | None
 ) -> float:
     tf = node["transform"]
+    if tf == "rotate_matrix":
+        return _matrix_rate(node, intervals, domain)
+
     # A domain-sensitive child needs its query domain, not the parent's box.
     # Unhandled maps retain domain-independent rates but refuse local guesses.
     child_domain: BBox | None = None
@@ -216,6 +274,16 @@ def _transform_rate(
             _vec3(domain[0][i] - offsets[i][1] for i in range(3)),
             _vec3(domain[1][i] - offsets[i][0] for i in range(3)),
         )
+    elif domain is not None and tf in ("rotate_x", "rotate_y", "rotate_z"):
+        # The child is evaluated on the domain turned by every angle in the
+        # interval. bbox.py turns a solid, which moves by the inverse of its
+        # query rotation, hence the negated ends.
+        try:
+            lo, hi = _scalar_interval(node["params"]["angle"], intervals)
+        except BBoxInferenceError:
+            child_domain = _swept_rotation_bbox(domain, tf)
+        else:
+            child_domain = _interval_rotation_bbox(domain, tf, -hi, -lo)
     child = _node_rate(node["child"], intervals, child_domain)
 
     # Rigid motions, and the folds, are isometries: they move points around
@@ -225,7 +293,6 @@ def _transform_rate(
         "rotate_x",
         "rotate_y",
         "rotate_z",
-        "rotate_matrix",
         "repeat_inf",
         "repeat_finite",
         "canonical_sector_fold",
