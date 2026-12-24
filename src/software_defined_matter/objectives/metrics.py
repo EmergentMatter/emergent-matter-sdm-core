@@ -374,7 +374,8 @@ def check_grid_resolution(
         f"{'80%' if spans < 0.5 else '13%' if spans < 1.5 else '2%'}, so the "
         f"metric refuses rather than returning it.\n"
         f"Fix: set metadata['metric_voxel_size'] = {needed:.4g} (or smaller), or "
-        f"raise metadata['grid_resolution']. Note the 192-per-axis cap in "
+        f"raise metadata['grid_resolution']. A metric that sets its own "
+        f"grid_resolution ignores both, so raise that instead. Note the 192-per-axis cap in "
         f"metadata['metric_grid_cap'] may make that unreachable for a large "
         f"part."
     )
