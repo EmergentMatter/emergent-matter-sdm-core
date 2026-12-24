@@ -25,9 +25,11 @@ import jax.numpy as jnp
 from software_defined_matter.sdf._helpers import (
     _check_axis_vector,
     _clamp,
+    _corner_distance,
     _length,
     _mix,
     _sqrt_safe,
+    _with_face_slope,
     bezier_outline,
     bspline_outline,
 )
@@ -509,7 +511,7 @@ def extrusion(sdf2d_fn, p, h):
     """
     d = sdf2d_fn(p[..., :2])
     w = jnp.stack([d, jnp.abs(p[..., 2]) - h], axis=-1)
-    return jnp.minimum(jnp.max(w, axis=-1), 0.0) + _length(jnp.maximum(w, 0.0))
+    return _corner_distance(w)
 
 
 # ===========================================================================
@@ -729,29 +731,28 @@ def sweep(profile2d_fn, path_pts, p, closed=False, frame="rmf", normal0=None):
         flat = ((istar == 0) & (over_lo > 0.0)) | ((istar == n_seg - 1) & (over_hi > 0.0))
         d_ax = jnp.where(flat, over, no_cap)
     d2d = profile2d_fn(_sweep_joint(jnp.stack([u, v], axis=-1), over, flat))
-    outside = jnp.stack([jnp.maximum(d2d, 0.0), jnp.maximum(d_ax, 0.0)], axis=-1)
-    # _length, not a bare sqrt: both terms are 0 everywhere inside, where the
-    # derivative of sqrt is infinite and autodiff returned NaN.
-    d = _length(outside) + jnp.minimum(jnp.maximum(d2d, d_ax), 0.0)
+    d = _corner_distance(jnp.stack([d2d, d_ax], axis=-1))
     if not closed:
         # Interior cap distance must not depend on the winning segment. Measure
         # to the filled profile in each endpoint plane, not the infinite plane:
         # a bent path can cross a cap's plane far outside the actual cap face.
         nearest = _length(jnp.take_along_axis(perp, istar[..., None, None], axis=-2)[..., 0, :])
-        for i, origin in ((0, A[0]), (-1, A[-1] + L[-1] * that[-1])):
+        for i, origin, outward in ((0, A[0], -1.0), (-1, A[-1] + L[-1] * that[-1], 1.0)):
             delta = p - origin
             uv = jnp.stack(
                 [jnp.sum(delta * N[i], axis=-1), jnp.sum(delta * Bf[i], axis=-1)], axis=-1
             )
             axial = jnp.sum(delta * that[i], axis=-1)
-            cap_distance = _length(jnp.stack([jnp.maximum(profile2d_fn(uv), 0.0), axial], -1))
+            d_profile = profile2d_fn(uv)
+            cap_distance = _length(jnp.stack([jnp.maximum(d_profile, 0.0), axial], -1))
             # The cap is exposed only where its endpoint segment is nearest.
             # Each segment distance is 1-Lipschitz, so half their difference
             # bounds distance to that region. Intersecting this bound with the
             # finite face avoids inserting a zero sheet into an overlapping leg.
             hidden = jnp.maximum((_length(perp[..., i, :]) - nearest) * 0.5, 0.0)
             cap_distance = jnp.maximum(cap_distance, hidden)
-            d = jnp.maximum(d, -cap_distance)
+            on_cap = (d_profile < 0.0) & (outward * axial <= 0.0) & (hidden <= 0.0)
+            d = jnp.maximum(d, _with_face_slope(-cap_distance, outward * axial, on_cap))
     return d
 
 
@@ -844,7 +845,7 @@ def loft(sdf2d_fns, zs, p, smooth=False):
     # which would silently make the cap empty everywhere; see loft() docstring.
     h = jnp.abs(zs[-1] - zs[0]) * 0.5
     w = jnp.stack([d2d, jnp.abs(z - zc) - h], axis=-1)
-    return jnp.minimum(jnp.max(w, axis=-1), 0.0) + _length(jnp.maximum(w, 0.0))
+    return _corner_distance(w)
 
 
 def _pchip_tan_arr(dl, dm, dr, hl, hr):
@@ -863,28 +864,55 @@ def _pchip_tan_arr(dl, dm, dr, hl, hr):
 
 
 def _poly_sdf_batched(p2d, v):
-    """Exact 2-D signed distance to a polygon whose vertices VARY per query
-    point. ``p2d`` is ``(..., 2)``; ``v`` is ``(..., N, 2)``: one polygon per
-    query point. Same Inigo-Quilez edge-distance + winding-parity sign as
-    :func:`sdf_shapes.polygon_2d`, but with the vertices carrying the leading
-    batch dims (so a lofted, z-interpolated outline can be evaluated in one shot)."""
+    """Exact 2-D signed distance to a polygon whose vertices may VARY per query
+    point. ``p2d`` is ``(..., 2)``; ``v`` is ``(N, 2)``, or ``(..., N, 2)`` for one
+    polygon per query point, so a lofted, z-interpolated outline can be evaluated
+    in one shot. :func:`sdf_shapes.polygon_2d` describes the method and calls this."""
     v_prev = jnp.roll(v, 1, axis=-2)  # (..., N, 2)
     e = v_prev - v  # edge vectors v_prev - v
     ee = jnp.sum(e * e, axis=-1)  # (..., N)
-    ee = jnp.where(ee > 1e-12, ee, 1.0)  # guard zero-length edges
+    has_length = ee > 1e-12
+    ee = jnp.where(has_length, ee, 1.0)  # guard zero-length edges
     p_exp = p2d[..., jnp.newaxis, :]  # (..., 1, 2)
     w = p_exp - v  # (..., N, 2)
     tt = _clamp(jnp.sum(w * e, axis=-1) / ee, 0.0, 1.0)
     b = w - tt[..., jnp.newaxis] * e
-    d = jnp.min(jnp.sum(b * b, axis=-1), axis=-1)  # (...)
+    dist_sq = jnp.sum(b * b, axis=-1)  # (..., N)
     v_y, v_prev_y = v[..., 1], v_prev[..., 1]
     p_y = p2d[..., 1:2]  # (..., 1)
     c1 = p_y >= v_y
     c2 = p_y < v_prev_y
     c3 = (e[..., 0] * w[..., 1]) > (e[..., 1] * w[..., 0])
+    d_sq = jnp.min(dist_sq, axis=-1)  # (...)
+    d = jnp.where(_odd_crossings(c1, c2, c3), -1.0, 1.0) * _sqrt_safe(d_sq)
+
+    # Slope from the line of the nearest edge. ``side`` is the distance to that line,
+    # positive where c3 holds. On the edge itself rounding decides c3, so the crossings
+    # are counted again as if it held there, which says whether that side is inside.
+    # An edge with both ends above p, or both below, is not crossed either way, and p
+    # is on the side c1 names. On a vertex two edges are nearest, to within a millionth
+    # of their length: take the one crossed. Past a thousandth of the edge's length the
+    # plain slope is accurate, and it averages the two edges at a point midway.
+    spans = c1 == c2
+    nearest = dist_sq <= d_sq[..., jnp.newaxis] + 1e-12 * ee
+    near = jnp.argmax(2 * nearest + spans, axis=-1)[..., jnp.newaxis]
+
+    def take(arr):
+        return jnp.take_along_axis(jnp.broadcast_to(arr, dist_sq.shape), near, axis=-1)[..., 0]
+
+    ex, ey, wx, wy = take(e[..., 0]), take(e[..., 1]), take(w[..., 0]), take(w[..., 1])
+    side = (ex * wy - ey * wx) / jnp.sqrt(take(ee))
+    inside = _odd_crossings(c1, c2, c3 | (jnp.arange(v.shape[-2]) == near))
+    inside_if_c3 = jnp.where(take(spans), inside, inside ^ take(c1) ^ (ex > 0.0))
+    along = wx * ex + wy * ey
+    on_edge = (along >= 0.0) & (along <= take(ee)) & (d_sq <= 1e-6 * take(ee)) & take(has_length)
+    return _with_face_slope(d, jnp.where(inside_if_c3, -side, side), on_edge)
+
+
+def _odd_crossings(c1, c2, c3):
+    """Whether a +x ray crosses an odd number of edges, so starts inside."""
     flip = (c1 & c2 & c3) | (~c1 & ~c2 & ~c3)
-    inside = (jnp.sum(flip.astype(jnp.int32), axis=-1) % 2) == 1
-    return jnp.where(inside, -1.0, 1.0) * _sqrt_safe(d)
+    return (jnp.sum(flip.astype(jnp.int32), axis=-1) % 2) == 1
 
 
 def loft_shape(verts_sections, zs, p, smooth=False):
@@ -956,7 +984,7 @@ def loft_shape(verts_sections, zs, p, smooth=False):
     # The profile's gradient now has a Z component of up to S / H, so it is no
     # longer orthogonal to the cap's, and the corner combine can reach
     # sqrt(1 + S / H). Exact (a divisor of 1) for identical sections.
-    corner = jnp.minimum(jnp.max(w, axis=-1), 0.0) + _length(jnp.maximum(w, 0.0))
+    corner = _corner_distance(w)
     return corner / jnp.sqrt(1.0 + S / H)
 
 
