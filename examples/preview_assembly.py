@@ -11,6 +11,7 @@ import argparse
 import copy
 import os
 import sys
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -52,6 +53,7 @@ def preview_assembly(
         eval_chunked,
         make_grid,
         resolve_bbox,
+        settle_zeros,
     )
 
     bundle = load_bundle(path)
@@ -84,9 +86,12 @@ def preview_assembly(
                 spacing = float(np.max(bbox.size)) / resolution
                 padded = bbox.padded(spacing)
                 points, shape = make_grid(padded, spacing)
-                values = eval_chunked(
-                    bind_sdf(region.sdf_tree, part), points, chunk_for_tree(region.sdf_tree)
-                ).reshape(shape)
+                field = partial(
+                    eval_chunked,
+                    bind_sdf(region.sdf_tree, part),
+                    chunk_size=chunk_for_tree(region.sdf_tree),
+                )
+                values = settle_zeros(field(points), points, field, spacing).reshape(shape)
                 image = pv.ImageData(dimensions=shape, origin=padded.min_pt, spacing=(spacing,) * 3)
                 image.point_data["sdf"] = values.ravel(order="F")
                 surface = image.contour([0.0], scalars="sdf")

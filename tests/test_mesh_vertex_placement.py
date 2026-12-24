@@ -5,6 +5,9 @@ That is wrong wherever one of them measures to something nearer than the face
 the edge crosses: in a wall under two voxels thick, and beside a face that two
 touching pieces of one solid share. A block drawn as a stack of plates one
 voxel thick lost half its volume that way.
+
+The side of a sample that reads zero is asked of the field as well, so that a
+hole whose cutter starts flush with a face stays open.
 """
 
 from __future__ import annotations
@@ -243,8 +246,87 @@ def test_a_block_far_from_the_origin_meshes_as_one_near_it(away):
 
 
 # ---------------------------------------------------------------------------
+# A hole drawn as cutters that touch, or that start flush with a face
+# ---------------------------------------------------------------------------
+
+BODY = (-1.6, -1.6, -1.5), (12.4, 5.6, 9.5)
+WINDOW = (2.4, 0.4), (7.4, 3.6)
+
+
+def _cut_from_body(cutters):
+    return sdf_op("subtract", [_box(*BODY), *cutters])
+
+
+def _hole_mesh(tree, voxel=VOXEL):
+    low, high = np.floor(BODY[0]) - 1.0, np.ceil(BODY[1]) + 1.0
+    return _mesh(_field(tree), low, high, voxel)
+
+
+@pytest.mark.parametrize("name", DRAWN, ids=lambda name: name.replace(" ", "-"))
+def test_a_hollow_drawn_in_touching_pieces_meshes_as_the_hollow(name):
+    """One closed pocket. With every zero inside it had a film along each shared face."""
+    whole = _hole_mesh(_cut_from_body([_box(LOW, HIGH)]))
+    drawn = _hole_mesh(_cut_from_body(DRAWN[name]["children"]))
+    assert _volume(drawn) == pytest.approx(_volume(whole), rel=VOLUME_TOL)
+    assert n_bodies(drawn.faces) == 2  # the outer surface and the hollow's
+    assert edge_census(drawn.faces).is_closed_manifold
+
+
+@pytest.mark.parametrize("bottom", [-1.0, -1.5, -1.25], ids=["on-a-plane", "between", "a-quarter"])
+@pytest.mark.parametrize("top", [9.0, 9.5], ids=["top-on-a-plane", "top-between"])
+def test_a_window_cut_flush_with_both_faces_is_open(bottom, top):
+    """A film over either end would leave a pocket, or no hole at all."""
+    (x0, y0), (x1, y1) = WINDOW
+    low, high = (*BODY[0][:2], bottom), (*BODY[1][:2], top)
+    flush, through = (
+        _hole_mesh(
+            sdf_op("subtract", [_box(low, high), _box((x0, y0, bottom - e), (x1, y1, top + e))])
+        )
+        for e in (0.0, 5.0)
+    )
+    assert _volume(flush) == pytest.approx(_volume(through), rel=VOLUME_TOL)
+    assert n_bodies(flush.faces) == 1
+    assert euler_characteristic(flush.faces) == 0
+    assert edge_census(flush.faces).is_closed_manifold
+
+
+def test_a_round_hole_cut_flush_far_from_the_origin_is_open():
+    away = np.array([100.3, -200.7, 60.0])
+    plate = _box((0.0, 0.0, 0.0), (12.0, 12.0, 4.0))
+    bore = sdf_transform("translate", sdf_primitive("capped_cylinder", r=3.0, h=2.0), t=[6, 6, 2])
+    tree = sdf_transform("translate", sdf_op("subtract", [plate, bore]), t=away.tolist())
+    mesh = _mesh(_field(tree), away - 2.0, away + [14.0, 14.0, 6.0], voxel=0.5)
+    assert _volume(mesh) == pytest.approx(4.0 * (144.0 - 9.0 * math.pi), rel=2e-3)
+    assert euler_characteristic(mesh.faces) == 0
+
+
+def test_two_rods_that_touch_along_a_line_keep_their_volume():
+    """They hang together at the line, which has no volume."""
+    rod = sdf_primitive("capped_cylinder", r=3.0, h=4.3)
+    rods = [sdf_transform("translate", rod, t=[x, 0.0, 0.0]) for x in (-3.0, 3.0)]
+    both, *each = (
+        _volume(_mesh(_field(tree), (-8.0, -5.0, -6.0), (8.0, 5.0, 6.0)))
+        for tree in (sdf_op("union", rods), *rods)
+    )
+    assert both == pytest.approx(sum(each), rel=VOLUME_TOL)
+
+
+# ---------------------------------------------------------------------------
 # Through the exporter
 # ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("voxel", [0.7, 1.0, 1.3])
+def test_a_hole_whose_cutter_starts_at_the_lowest_face_is_open_in_the_file(voxel, tmp_path):
+    """The exporter's grid starts at the part's lowest face, so its samples there read zero."""
+    plate, bore = _box((0.0, 0.0, 0.0), (20.0, 16.0, 6.0)), _box((6.0, 5.0, 0.0), (13.0, 11.0, 9.0))
+    path = export_part(
+        _part(sdf_op("subtract", [plate, bore])), tmp_path, voxel_size=voxel, stamp=False
+    )[0]
+    mesh = trimesh.load(str(path))
+    assert mesh.is_watertight
+    assert mesh.euler_number == 0
+    assert mesh.volume == pytest.approx(6.0 * (20.0 * 16.0 - 7.0 * 6.0), rel=0.02)
 
 
 def test_the_exported_file_holds_the_block_whole(tmp_path):

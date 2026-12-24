@@ -27,8 +27,11 @@ from software_defined_matter import (  # noqa: E402
     Param,
     Part,
     sdf_2d_to_3d,
+    sdf_op,
     sdf_primitive,
+    sdf_transform,
 )
+from software_defined_matter._meshing.topology import edge_census, n_bodies  # noqa: E402
 from software_defined_matter.grid_sampling import chunk_for_tree  # noqa: E402
 from software_defined_matter.grid_sampling.grid import DEFAULT_CHUNK_SIZE  # noqa: E402
 from software_defined_matter.preview import preview_part  # noqa: E402
@@ -106,7 +109,7 @@ def test_preview_sizes_the_slice_from_the_tree(monkeypatch):
 
     plotter = preview_part(part, resolution=24)
     try:
-        assert seen == [chunk_for_tree(tree)]
+        assert set(seen) == {chunk_for_tree(tree)}
         assert seen[0] != DEFAULT_CHUNK_SIZE
     finally:
         plotter.close()
@@ -126,3 +129,24 @@ def test_preview_all_skipped_raises():
     )
     with pytest.raises(ValueError, match="[Ee]very material"):
         preview_part(part)
+
+
+def _box(low, high):
+    half = [0.5 * (b - a) for a, b in zip(low, high, strict=True)]
+    middle = [0.5 * (b + a) for a, b in zip(low, high, strict=True)]
+    return sdf_transform("translate", sdf_primitive("box", b=half), t=middle)
+
+
+@pytest.mark.parametrize("cut", [4.0, 4.0 + 1.0 / 3.0], ids=["on-a-plane", "between-planes"])
+def test_a_solid_drawn_as_touching_pieces_is_shown_whole(cut):
+    """With a sample of zero taken for outside, the picture was two open shells."""
+    tree = sdf_op("union", [_box((0, 0, 0), (cut, 4, 3)), _box((cut, 0, 0), (9, 4, 3))])
+    part = Part(name="p", materials=[MaterialRegion(material_id=1, name="m", sdf_tree=tree)])
+    plotter = preview_part(part, voxel_size=1.0, smooth=False)
+    try:
+        surface = plotter.meshes[0].triangulate().clean()
+        faces = surface.faces.reshape(-1, 4)[:, 1:]
+        assert n_bodies(faces) == 1
+        assert edge_census(faces).is_closed_manifold
+    finally:
+        plotter.close()

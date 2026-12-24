@@ -47,6 +47,18 @@ either metrics (the optimization path) or `_meshing` (the mesh path).
 Those two paths are deliberately separate; see
 [ADR 0002](adr/0002-preview-and-export-modules.md).
 
+Both read a field through samples, and samples say less than it seems:
+
+- **A sample of zero does not say which side of the surface it is on.** A
+  solid drawn as pieces that touch has a field of zero on the faces they
+  share, deep inside it. A hole whose cutter starts flush with a face has a
+  field of zero over its mouth, where there is nothing. A zero belongs to
+  the solid where there is solid right beside it, and
+  `grid_sampling.settle_zeros` looks.
+- **A sample next to such a shared face measures to that face.** Its sign is
+  right and its value is no distance to the surface, so whatever takes it
+  for one comes out short there.
+
 Material properties live in the separate `emergent_matter_materials`
 package, not here. See [Install](../README.md#install) for how this
 repository depends on it.
