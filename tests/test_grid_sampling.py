@@ -12,6 +12,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import jax.numpy as jnp
 import numpy as np
 import pytest
 
@@ -128,6 +129,33 @@ def test_bind_sdf_and_eval_chunked_on_a_sphere():
     assert d[0] == pytest.approx(-5.0, abs=1e-5)
     assert d[1] == pytest.approx(0.0, abs=1e-5)
     assert d[2] == pytest.approx(5.0, abs=1e-5)
+
+
+def test_eval_chunked_compiles_once_however_many_points_it_is_given():
+    """Each new length would compile the SDF again, so small sets share one."""
+    lengths = []
+
+    def field(p):
+        lengths.append(p.shape[0])  # runs once for each compilation, not for each call
+        return jnp.linalg.norm(p, axis=-1) - 1.0
+
+    for count in (1, 3, 500, 5_000, 20_000):
+        points = np.linspace(-2.0, 2.0, 3 * count).reshape(-1, 3)
+        expected = np.linalg.norm(points, axis=1) - 1.0
+        assert eval_chunked(field, points) == pytest.approx(expected, abs=1e-6)  # float32
+    assert len(lengths) == 1
+
+
+def test_eval_chunked_fills_its_last_slice_and_returns_only_what_was_asked():
+    lengths = []
+
+    def field(p):
+        lengths.append(p.shape[0])
+        return p[..., 0]
+
+    points = np.arange(3_000.0).reshape(-1, 3)
+    assert np.array_equal(eval_chunked(field, points, chunk_size=300), points[:, 0])
+    assert lengths == [300]
 
 
 def test_eval_chunked_empty_points_returns_empty():

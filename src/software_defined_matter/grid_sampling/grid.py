@@ -41,6 +41,11 @@ logger = logging.getLogger(__name__)
 #: For compiled SDFs, we use a default chunk size of 65,536 points.
 DEFAULT_CHUNK_SIZE = 65_536
 
+#: Rows per slice for fewer points than one full slice holds. A new length
+#: compiles the SDF again, and for a deep tree that takes longer than sampling
+#: a whole grid, so all small sets of points share this one.
+SHORT_CHUNK_SIZE = 4_096
+
 #: Intermediate-memory budget per slice. :func:`chunk_for_tree` sizes
 #: the slice so ``chunk x tree_point_width x 4`` lands near this, which makes
 #: peak memory roughly constant across parts rather than proportional to their
@@ -184,9 +189,11 @@ def eval_chunked(
 ) -> np.ndarray:
     """Evaluate ``sdf_fn`` on ``points`` in slices of ``chunk_size`` rows.
 
-    JIT-compiles ``sdf_fn`` once on the first chunk and reuses the compiled
-    artefact for the rest (JAX caches by abstract shape; all chunks except
-    possibly the last share a shape). Returns a flat numpy array of length
+    JIT-compiles ``sdf_fn`` on the first slice and reuses the compiled
+    artefact for the rest, and for later calls with the same ``sdf_fn`` (JAX
+    caches by abstract shape). To keep to one shape the last slice is filled
+    up with repeated points. Fewer points than ``chunk_size`` go in slices of
+    :data:`SHORT_CHUNK_SIZE`. Returns a flat numpy array of length
     ``len(points)``.
 
     ``chunk_size`` trades peak memory against slice count. See
@@ -200,12 +207,15 @@ def eval_chunked(
         probe = np.asarray(sdf_fn(jnp.zeros((1, 3))))
         return np.empty((0,), dtype=probe.dtype)
 
+    rows = chunk_size if n > chunk_size else min(chunk_size, SHORT_CHUNK_SIZE)
     jit_fn = jax.jit(sdf_fn)
     out_chunks: list[np.ndarray] = []
-    for i in range(0, n, chunk_size):
-        chunk = jnp.asarray(points[i : i + chunk_size])
-        out_chunks.append(np.asarray(jit_fn(chunk)))
-    return np.concatenate(out_chunks)
+    for i in range(0, n, rows):
+        chunk = points[i : i + rows]
+        if len(chunk) < rows:
+            chunk = np.resize(chunk, (rows, *points.shape[1:]))
+        out_chunks.append(np.asarray(jit_fn(jnp.asarray(chunk))))
+    return np.concatenate(out_chunks)[:n]
 
 
 def eval_sdf_grid(
@@ -258,6 +268,7 @@ __all__ = [
     "DEFAULT_CHUNK_SIZE",
     "MAX_CHUNK_SIZE",
     "MIN_CHUNK_SIZE",
+    "SHORT_CHUNK_SIZE",
     "chunk_for_tree",
     "eval_chunked",
     "eval_sdf_grid",
