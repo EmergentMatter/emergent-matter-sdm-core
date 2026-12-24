@@ -62,7 +62,9 @@ reaches several cells past the surface, so ``surface_area`` samples a rim of
 extra cells around the box and counts only surface that lies inside the box.
 Smoothing the edges leaves the area of a cube about half a percent low at 64
 cells. The slope of its area is within about 3% wherever the cube sits on the
-grid, and a finer grid does not improve that.
+grid, and a finer grid does not improve that. A plate four cells thick, about the
+thinnest :func:`check_grid_resolution` accepts, can read about 4% low in area and
+7% low in slope.
 
 Sampling-domain contract
 ------------------------
@@ -459,12 +461,16 @@ def _metric_surface_area(
     # rectangle that derivative gives holds an integer number of samples, and
     # on a cube whose faces land midway between samples that integer is zero.
     weight = grad_norm * _soft_delta(d, d_delta_cells * d_h)
-    if stored_bbox(part) is not None:
+    own_box = stored_bbox(part)
+    if own_box is not None:
         # One Newton step along the gradient lands on the nearest surface point.
         sq_norm = grad_norm**2
         step = d / jnp.where(sq_norm > 0.0, sq_norm, 1.0)
         foot = points - step[:, None] * grads
-        lo, hi = jnp.asarray(bbox[0]), jnp.asarray(bbox[1])
+        # At the grid cap the sampling box can end less than half a cell past the
+        # authored one, so the half cell is measured from the authored box too.
+        lo = jnp.minimum(jnp.asarray(bbox[0]), jnp.asarray(own_box[0]) - 0.5 * d_h)
+        hi = jnp.maximum(jnp.asarray(bbox[1]), jnp.asarray(own_box[1]) + 0.5 * d_h)
         depth = jnp.min(jnp.minimum(foot - lo, hi - foot), axis=-1)
         # The same one-cell ramp as the occupancy, so the area has a slope when
         # the surface moves across the side of the box. A part that just fits its

@@ -98,6 +98,14 @@ def test_the_area_holds_when_the_grid_cap_sets_the_cell_size():
     assert slope == pytest.approx(96.0, rel=AREA_TOL)
 
 
+@pytest.mark.parametrize("count", [200, 640])
+def test_a_tight_box_does_not_cut_the_area_when_the_grid_cap_sets_the_cell_size(count):
+    tight = [[-2.0, -2.0, -2.0], [2.0, 2.0, 2.0]]
+    area, slope = _area_and_slope(CUBE, 2.0, bbox=tight, grid_resolution=count, metric_grid_cap=64)
+    assert area == pytest.approx(96.0, rel=AREA_TOL)
+    assert slope == pytest.approx(96.0, rel=AREA_TOL)
+
+
 def _box_side(half, count):
     """Side of the box the metrics integrate over: the authored one plus a cell."""
     return 2.0 * half * (count + 1) / count
