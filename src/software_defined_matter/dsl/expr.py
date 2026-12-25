@@ -76,7 +76,13 @@ def expr_param(name: str) -> dict[str, Any]:
 
 def expr_metric(name: str, **args: Any) -> dict[str, Any]:
     """Reference to a named metric (see
-    :mod:`software_defined_matter.objectives.metrics`)."""
+    :mod:`software_defined_matter.objectives.metrics`).
+
+    Any metric takes ``grid_resolution=n`` to be sampled on a grid of its own, with
+    ``n`` cells along the longest axis of the sampling box. It means what
+    ``metadata["grid_resolution"]`` means for the whole part, and wins over that and
+    over ``metadata["metric_voxel_size"]``. ``metadata["metric_grid_cap"]`` still applies.
+    """
     return {"type": "metric", "name": name, "args": args}
 
 
@@ -364,16 +370,22 @@ def compile_expr(
     # many free_vec calls of one jax.grad), and never traced. Per-iteration
     # tightness comes from the optimiser re-deriving via compile_expr each
     # outer step (see _resolve_bbox / metrics.py sampling-domain contract).
-    _cache: dict[str, Any] = {}
+    # Every grid is laid over that one box, so there is one per resolution asked
+    # for; ``None`` keys the part's own setting.
+    _box: list[tuple] = []
+    _grids: dict[int | None, tuple] = {}
 
-    def _sampling_domain() -> tuple:
-        if "bbox" not in _cache:
-            env_tree = _default_envelope_tree(part)
-            raw = _resolve_bbox(part, env_tree)
+    def _sampling_domain(n_count: int | None) -> tuple:
+        if n_count not in _grids:
+            if not _box:
+                env_tree = _default_envelope_tree(part)
+                _box.append((_resolve_bbox(part, env_tree), env_tree))
+            raw, env_tree = _box[0]
+            b_own = n_count is not None
             bbox, res, d_h = cubic_grid(
                 raw,
-                count=int(part.metadata.get("grid_resolution", 64)),
-                voxel_size=part.metadata.get("metric_voxel_size"),
+                count=n_count if b_own else int(part.metadata.get("grid_resolution", 64)),
+                voxel_size=None if b_own else part.metadata.get("metric_voxel_size"),
                 cap=int(part.metadata.get("metric_grid_cap", 192)),
             )
             check_grid_resolution(
@@ -389,25 +401,22 @@ def compile_expr(
                     part.metadata.get("metric_min_feature_voxels", MIN_FEATURE_VOXELS)
                 ),
             )
-            _cache["bbox"] = bbox
-            _cache["res"] = res
-            _cache["cell"] = d_h
-            _cache["env_tree"] = env_tree
-        return (_cache["bbox"], _cache["res"], _cache["cell"], _cache["env_tree"])
+            _grids[n_count] = (bbox, res, d_h, env_tree)
+        return _grids[n_count]
 
     def _fn(free_vec: jnp.ndarray) -> jnp.ndarray:
         free_vec = jnp.asarray(free_vec)
 
         def metric_fn(name: str, args: dict[str, Any]) -> jnp.ndarray:
             registered = get_metric(name)
-            bbox, res, d_cell, default_env = _sampling_domain()
+            bbox, res, d_cell, default_env = _sampling_domain(_own_grid_count(name, args))
             kwargs: dict[str, Any] = {
                 "sdf": lambda p: sdf_closure(p, free_vec),
                 "part": part,
                 "binding": binding,
                 "free_vec": free_vec,
                 "bbox": bbox,
-                "grid_resolution": args.get("grid_resolution", res),
+                "grid_resolution": res,
                 "cell_size": d_cell,
                 "args": args,
             }
@@ -422,6 +431,19 @@ def compile_expr(
         return _eval_node(tree, binding, free_vec, metric_fn=metric_fn)
 
     return _fn
+
+
+def _own_grid_count(name: str, args: dict[str, Any]) -> int | None:
+    """Cells on the longest axis that a metric node asks for, or None if it does not."""
+    count = args.get("grid_resolution")
+    if count is None:
+        return None
+    if isinstance(count, (list, tuple)):
+        raise ValueError(
+            f"Metric {name!r}: grid_resolution must be one integer, the number of cells "
+            f"along the longest axis, got {count!r}. Cells are cubic, so the other axes follow."
+        )
+    return int(count)
 
 
 def _default_envelope_tree(part: Part) -> SDFTree | None:
