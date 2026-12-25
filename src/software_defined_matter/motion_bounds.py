@@ -31,7 +31,6 @@ from software_defined_matter.sdf.bbox import (
     _infer_node_bbox,
     _interval_binop,
     _interval_unop,
-    _points_to_bbox,
     _vec3,
     stored_bbox,
 )
@@ -191,30 +190,6 @@ class _Intervals:
                 return [resolve(v) for v in node]
             if not isinstance(node, dict):
                 return node
-            if node.get("op") == "smooth_union" or node.get("modifier") == "onion":
-                raise BBoxInferenceError("Expanded rest fields require an authored motion box")
-            if node.get("transform") == "scale":
-                lo, hi = self.expression(node["params"]["s"], None)
-                if lo <= 0:
-                    raise BBoxInferenceError("Nonpositive rest scale cannot be bounded")
-                child_box = _infer_node_bbox(resolve(node["child"]), values)
-                scaled = _points_to_bbox(
-                    _vec3(s * v for v in corner)
-                    for s in (lo, hi)
-                    for corner in _bbox_corners(child_box)
-                )
-                # Collapse to a box instead of duplicating the subtree per
-                # endpoint, which would double work at every nested scale.
-                return {
-                    "type": "transform",
-                    "transform": "translate",
-                    "params": {"t": [(a + b) / 2 for a, b in zip(*scaled, strict=True)]},
-                    "child": {
-                        "type": "primitive",
-                        "kind": "box",
-                        "params": {"b": [(b - a) / 2 for a, b in zip(*scaled, strict=True)]},
-                    },
-                }
             if "$ref" in node or node.get("type") in {
                 "num",
                 "param",
@@ -228,8 +203,7 @@ class _Intervals:
                 return {"$ref": name}
             return {k: resolve(v) for k, v in node.items()}
 
-        resolved = resolve(tree)
-        return _infer_node_bbox(resolved, values)
+        return _infer_node_bbox(resolve(tree), values)
 
 
 def _power(base: Interval, exponent: Interval) -> Interval:
@@ -384,9 +358,9 @@ def infer_motion_bounds(
     matches the part. If rest-field
     inference fails, that authored box must cover the body's entire motion, and
     the body's box remains None to disable unsafe pruning. Motion expressions
-    that cannot be bounded fail even with an authored box. Smoothed unions and
-    onion shells require an authored box because static inference does not yet
-    enclose their expanded fields. ``smooth_csg`` defaults to the metadata flag.
+    that cannot be bounded fail even with an authored box. ``smooth_csg``, which
+    defaults to the metadata flag, requires an authored box, because static
+    inference takes a hard boolean as hard.
     """
     from software_defined_matter.io import validate
     from software_defined_matter.kinematics import resolve_region_tree

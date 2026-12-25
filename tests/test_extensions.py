@@ -18,7 +18,9 @@ from software_defined_matter import (
     Port,
     extensions,
     min_schema_version_for,
+    sdf_2d_to_3d,
     sdf_extension,
+    sdf_modifier,
     sdf_op,
     sdf_primitive,
     validate,
@@ -402,6 +404,27 @@ def test_registered_bbox_and_rate_come_from_the_kind():
     part = _part(node)
     assert infer_sdf_bbox(node, part) == ((-5.0, -5.0, -5.0), (5.0, 5.0, 5.0))
     assert infer_sdf_max_rate(node, part) == math.inf
+
+
+def test_a_round_grows_the_box_that_a_kind_returns():
+    extensions.register_extension(_spec())
+    tree = sdf_modifier("round", _node(half=2.0), r=0.5)
+    assert infer_sdf_bbox(tree, _part(tree)) == ((-2.5,) * 3, (2.5,) * 3)
+
+
+def test_a_round_grows_the_box_of_the_fallback_that_stands_in():
+    tree = sdf_modifier("round", _node(fallback_half=1.0), r=0.5)
+    assert infer_sdf_bbox(tree, _part(tree)) == ((-1.5,) * 3, (1.5,) * 3)
+
+
+def test_a_2d_kind_bounds_its_share_of_an_outline():
+    extensions.register_extension(_spec(dim=2, bbox=lambda n, c: ((-1.0, -2.0), (3.0, 4.0))))
+    disc = sdf_primitive("circle_2d", r=2.0)
+    flat = sdf_extension(EXT, 1, {"half": 1.0}, sdf_primitive("box_2d", b=[1.0, 3.0]))
+    tree = sdf_2d_to_3d("extrusion", sdf_op("union", [flat, disc]), h=5.0)
+    assert infer_sdf_bbox(tree, _part(tree)) == ((-2.0, -2.0, -5.0), (3.0, 4.0, 5.0))
+    extensions.unregister_extension(EXT)
+    assert infer_sdf_bbox(tree, _part(tree)) == ((-2.0, -3.0, -5.0), (2.0, 3.0, 5.0))
 
 
 def test_bbox_context_supplies_interval_helpers():

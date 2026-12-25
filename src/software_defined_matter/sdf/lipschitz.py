@@ -149,8 +149,9 @@ def _node_rate(node: Any, intervals: dict[str, Interval], domain: BBox | None) -
 
     if node_type == "2d_to_3d":
         # revolution maps p -> (|p.xy|, p.z) and extrusion combines the profile
-        # with an axial term; both are 1-Lipschitz in p.
-        return _node_rate(node["child"], intervals, domain)
+        # with an axial term; both are 1-Lipschitz in p. An outline has two axes,
+        # so the domain does not fit it, and nothing in it needs one.
+        return _node_rate(node["child"], intervals, None)
 
     if node_type == "deform":
         return _deform_rate(node, intervals, domain)
@@ -158,7 +159,7 @@ def _node_rate(node: Any, intervals: dict[str, Interval], domain: BBox | None) -
     if node_type == "sweep":
         # The profile is evaluated in a per-segment frame built from unit
         # vectors, so the frame itself contributes no stretch.
-        return _node_rate(node["child"], intervals, domain)
+        return _node_rate(node["child"], intervals, None)
 
     if node_type == "extension":
         from software_defined_matter import extensions

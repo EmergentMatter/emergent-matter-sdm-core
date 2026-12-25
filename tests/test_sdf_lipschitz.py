@@ -24,10 +24,12 @@ from software_defined_matter import (
     Param,
     Part,
     make_param_ref,
+    sdf_2d_to_3d,
     sdf_deform,
     sdf_op,
     sdf_primitive,
     sdf_raster_field,
+    sdf_sweep,
     sdf_transform,
 )
 from software_defined_matter.sdf.compile import make_sdf_closure
@@ -110,6 +112,21 @@ def _assert_bounds(tree, half, *, params=None, expect=None):
 )
 def test_primitives_are_rate_one(tree, half):
     _assert_bounds(tree, half, expect=1.0)
+
+
+@pytest.mark.parametrize(
+    "lift",
+    [
+        lambda flat: sdf_2d_to_3d("extrusion", flat, h=2.0),
+        lambda flat: sdf_sweep(flat, [[0.0, 0.0, -4.0], [0.0, 0.0, 4.0]], path_kind="polyline"),
+    ],
+    ids=["extrusion", "sweep"],
+)
+def test_an_outline_that_moves_a_shape_has_a_rate_over_a_domain(lift):
+    """The domain has three axes and the outline's own shift two."""
+    disc = sdf_primitive("circle_2d", r=2.0)
+    flat = sdf_op("union", [disc, sdf_transform("translate", disc, t=[3.0, 1.0])])
+    _assert_bounds(lift(flat), 6.0, expect=1.0)
 
 
 def test_union_takes_the_worst_child():

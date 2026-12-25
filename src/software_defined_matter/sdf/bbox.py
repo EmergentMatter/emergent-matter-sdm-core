@@ -71,6 +71,8 @@ def infer_sdf_bbox(tree: SDFTree, part: Part, *, mode: str = "bounds") -> BBox:
     ``mode='values'``: tight box at each param's *current* ``value``. Use for
     per-iteration metric sampling (must be padded by the caller and recomputed
     each outer optimiser step; see ``software_defined_matter.dsl.expr``).
+
+    ``smooth_csg`` is not counted: a hard union that it blends can reach past the box.
     """
     return _infer_node_bbox(tree, build_param_intervals(part, mode=mode))
 
@@ -139,6 +141,10 @@ BBoxSource = Literal["authored", "inferred", "tightened"]
 BBoxStatus = Literal["absent", "authored", "unlabelled", "valid", "stale"]
 
 _BASIS_MODES = ("bounds", "values")
+
+#: Raised when the box rules below change what they give, so that a box stored
+#: under the old rules counts as stale. 2: blends, shells and other offsets.
+_BOX_RULES = 2
 
 
 def bbox_basis(part: Part, box: Any, *, source: BBoxSource, mode: str) -> dict[str, Any]:
@@ -236,6 +242,7 @@ def _basis_fingerprint(part: Part, mode: str) -> tuple[str, dict[str, Interval]]
         raise BBoxInferenceError(f"Part {part.name!r} has no materials, so no box basis.")
     intervals = build_param_intervals(part, mode=mode)
     payload = {
+        "rules": _BOX_RULES,
         "mode": mode,
         "envelope": envelope,
         "intervals": {name: list(interval) for name, interval in sorted(intervals.items())},
@@ -302,45 +309,72 @@ def _evaluated(expr: Any, part: Part, now: dict[str, Interval]) -> float:
     return float(eval_expr_pure(expr, known, jnp.zeros(0)))
 
 
-def _infer_node_bbox(node: dict[str, Any], intervals: dict[str, Interval]) -> BBox:
+def _infer_node_bbox(
+    node: dict[str, Any], intervals: dict[str, Interval], level: float = 0.0, dim: int = 3
+) -> BBox:
+    """Box of the points where ``node`` reads at most ``level``: at 0, of its solid.
+
+    ``round``, ``onion``, ``displace`` and the blends take a length off a child's
+    value, so their solid is where the child reads at most that length. Growing
+    the child's box by the length does not hold that: a field that reads less than
+    the distance reads it further out. So the length goes down the tree, and each
+    node says how far out it reads it.
+
+    ``dim`` is 2 inside an outline, whose box is flat.
+    """
     if not isinstance(node, dict) or "type" not in node:
         raise UnsupportedSDFNodeError(f"Not an SDF node: {node!r}")
 
     node_type = node["type"]
     if node_type == "primitive":
-        return _infer_primitive_bbox(node, intervals)
+        if dim == 2:
+            lo, hi = _infer_2d_primitive_bbox(node, intervals)
+            return _inflate_bbox(((*lo, 0.0), (*hi, 0.0)), (level, level, 0.0))
+        return _infer_primitive_bbox(node, intervals, level)
     if node_type == "op":
-        return _infer_op_bbox(node, intervals)
+        return _infer_op_bbox(node, intervals, level, dim)
     if node_type == "transform":
-        return _infer_transform_bbox(node, intervals)
+        return _infer_transform_bbox(node, intervals, level, dim)
     if node_type == "modifier":
-        return _infer_modifier_bbox(node, intervals)
-    if node_type == "2d_to_3d":
-        return _infer_2d_to_3d_bbox(node, intervals)
-    if node_type == "loft":
-        return _infer_loft_bbox(node, intervals)
+        return _infer_modifier_bbox(node, intervals, level, dim)
     if node_type == "deform":
-        return _infer_deform_bbox(node, intervals)
-    if node_type == "sweep":
-        return _infer_sweep_bbox(node, intervals)
+        return _infer_deform_bbox(node, intervals, level, dim)
     if node_type == "extension":
-        return _infer_extension_bbox(node, intervals)
+        return _infer_extension_bbox(node, intervals, level, dim)
+    if dim == 2:
+        raise UnsupportedSDFNodeError(f"An outline cannot hold a {node_type!r} node")
+    if node_type == "2d_to_3d":
+        return _infer_2d_to_3d_bbox(node, intervals, level)
+    if node_type == "loft":
+        return _infer_loft_bbox(node, intervals, level)
+    if node_type == "sweep":
+        return _infer_sweep_bbox(node, intervals, level)
     raise UnsupportedSDFNodeError(f"Unknown node type {node_type!r}")
 
 
-def _infer_extension_bbox(node: dict[str, Any], intervals: dict[str, Interval]) -> BBox:
+def _infer_outline_bbox(
+    node: dict[str, Any], intervals: dict[str, Interval], level: float = 0.0
+) -> BBox2:
+    """2D box of the points where an outline, in one shape or several, reads at most ``level``."""
+    (xlo, ylo, _), (xhi, yhi, _) = _infer_node_bbox(node, intervals, level, dim=2)
+    return ((xlo, ylo), (xhi, yhi))
+
+
+def _infer_extension_bbox(
+    node: dict[str, Any], intervals: dict[str, Interval], level: float, dim: int
+) -> BBox:
     """A registered extension bounds itself; otherwise its fallback is bounded."""
     from software_defined_matter import extensions
 
     spec = extensions.lookup(node)
     if spec is None:
-        return _infer_node_bbox(node["fallback"], intervals)
+        return _infer_node_bbox(node["fallback"], intervals, level, dim)
     box = spec.bbox(
         node,
         extensions.BBoxContext(
             intervals=intervals,
             bbox=lambda tree: _infer_node_bbox(tree, intervals),
-            bbox_2d=lambda tree: _infer_2d_primitive_bbox(tree, intervals),
+            bbox_2d=lambda tree: _infer_outline_bbox(tree, intervals),
             value_range=lambda value: _scalar_interval(value, intervals),
         ),
     )
@@ -350,14 +384,63 @@ def _infer_extension_bbox(node: dict[str, Any], intervals: dict[str, Interval]) 
             f"extension {node.get('id')!r}: bbox returned {box!r}, "
             "which is inverted or not a number"
         )
-    return box
+    if dim == 2:
+        lo, hi = (*lo, 0.0), (*hi, 0.0)
+    return _inflate_bbox((lo, hi), (level,) * 3)
 
 
 def _primitive_kwargs(node: dict[str, Any]) -> dict[str, Any]:
     return node.get("params") or {}
 
 
-def _infer_primitive_bbox(node: dict[str, Any], intervals: dict[str, Interval]) -> BBox:
+def _infer_primitive_bbox(
+    node: dict[str, Any], intervals: dict[str, Interval], level: float
+) -> BBox:
+    box = _infer_solid_primitive_bbox(node, intervals)
+    if not level:
+        return box
+    return _inflate_bbox(box, [level * f for f in _reach_per_level(node, intervals)])
+
+
+def _reach_per_level(
+    node: dict[str, Any], intervals: dict[str, Interval]
+) -> tuple[float, float, float]:
+    """How far past its solid's box a 3D primitive can still read 1, per axis.
+
+    That is 1 for a value that rises at least as fast as the distance to the box's
+    faces. The kinds named here rise slower. All but the prism divide by their
+    steepest slope, so that they never read more than the distance.
+    """
+    kind = node["kind"]
+    kw = _primitive_kwargs(node)
+    if kind == "tri_prism":  # A corner moves out twice as fast as the sides do.
+        return (2.0, 2.0, 1.0)
+    if kind == "ellipsoid":
+        radii = _vec_intervals(kw["r"], 3, intervals)
+        least = min(_abs_min(r) for r in radii)
+        return _vec3(_over(_abs_max(r), least, "an ellipsoid's radius") for r in radii)
+    if kind == "helix":
+        rise = _scalar_abs_max(kw["pitch"], intervals) / (2.0 * math.pi)
+        major = _abs_min(_scalar_interval(kw["major_r"], intervals))
+        inner = major - _scalar_abs_max(kw["r"], intervals)
+        slope = _over(rise, inner, "the gap between a helix's tube and its axis")
+        wall = math.hypot(1.0, slope) / math.hypot(1.0, rise / major)
+        return (wall, wall, 1.0)
+    if kind == "bellows":
+        ends = (_scalar_interval(kw[key], intervals) for key in ("outer_r", "inner_r"))
+        depth = _abs_max(_interval_binop("-", *ends))
+        period = _abs_min(_scalar_interval(kw["period"], intervals))
+        steepest = _over(math.pi * depth, period, "a bellows' period")
+        return (math.hypot(1.0, steepest), math.hypot(1.0, steepest), 1.0)
+    if kind == "serpentine":
+        swing = 2.0 * math.pi * _scalar_abs_max(kw["amplitude"], intervals)
+        wavelength = _abs_min(_scalar_interval(kw["wavelength"], intervals))
+        steepest = _over(swing, wavelength, "a serpentine's wavelength")
+        return (1.0, math.hypot(1.0, steepest), 1.0)
+    return (1.0, 1.0, 1.0)
+
+
+def _infer_solid_primitive_bbox(node: dict[str, Any], intervals: dict[str, Interval]) -> BBox:
     kind = node["kind"]
     kw = _primitive_kwargs(node)
 
@@ -435,13 +518,14 @@ def _infer_primitive_bbox(node: dict[str, Any], intervals: dict[str, Interval]) 
         return _bbox_center_half((0.0, 0.0, 0.0), (r1 + r2, ext, r2))
     if kind == "cone":
         h = _scalar_abs_max(kw["h"], intervals)
-        c = _vec_abs_max(kw["c"], 2, intervals)
-        tan_term = c[0] / max(c[1], 1e-8)
+        sin, cos = _vec_intervals(kw["c"], 2, intervals)
+        tan_term = _abs_max(sin) / max(_abs_min(cos), 1e-8)
         r = abs(h * tan_term)
         return _bbox_center_half((0.0, 0.0, 0.0), (r, r, h))
     if kind == "hex_prism":
+        # ``radius`` is to the flats, which face Y. The corners lie on X.
         radius, half_h = _vec_abs_max(kw["h"], 2, intervals)
-        return _bbox_center_half((0.0, 0.0, 0.0), (radius, radius, half_h))
+        return _bbox_center_half((0.0, 0.0, 0.0), (radius * 2.0 / math.sqrt(3.0), radius, half_h))
     if kind == "tri_prism":
         radius, half_h = _vec_abs_max(kw["h"], 2, intervals)
         return _bbox_center_half((0.0, 0.0, 0.0), (radius, radius, half_h))
@@ -493,7 +577,7 @@ def _infer_primitive_bbox(node: dict[str, Any], intervals: dict[str, Interval]) 
         thickness = _scalar_abs_max(kw["thickness"], intervals)
         return _bbox_center_half((0.0, 0.0, 0.0), (length / 2.0, thickness / 2.0, width / 2.0))
     if kind == "bellows":
-        outer_r = _scalar_abs_max(kw["outer_r"], intervals)
+        outer_r = max(_scalar_abs_max(kw[key], intervals) for key in ("outer_r", "inner_r"))
         period = _scalar_abs_max(kw["period"], intervals)
         n_periods = _scalar_abs_max(kw["n_periods"], intervals)
         half_h = 0.5 * period * n_periods
@@ -537,7 +621,9 @@ def _infer_primitive_bbox(node: dict[str, Any], intervals: dict[str, Interval]) 
     raise UnsupportedSDFNodeError(f"Unknown primitive {kind!r}")
 
 
-def _infer_op_bbox(node: dict[str, Any], intervals: dict[str, Interval]) -> BBox:
+def _infer_op_bbox(
+    node: dict[str, Any], intervals: dict[str, Interval], level: float, dim: int
+) -> BBox:
     op = node["op"]
     children = node["children"]
     if not children:
@@ -547,10 +633,10 @@ def _infer_op_bbox(node: dict[str, Any], intervals: dict[str, Interval]) -> BBox
         # Subtract is bounded by the minuend; the subtrahend may be
         # unbounded (e.g. a half-space `plane` used as a cutting tool), so
         # only the first child is inferred.
-        return _infer_node_bbox(children[0], intervals)
+        return _infer_node_bbox(children[0], intervals, level, dim)
 
-    if op in ("union", "smooth_union"):
-        return _bbox_enclose(_infer_node_bbox(c, intervals) for c in children)
+    if op in ("union", "smooth_union", "softmin_many", "softmin_chunked"):
+        return _infer_union_bbox(node, intervals, level, dim)
 
     if op in ("intersect", "smooth_intersect"):
         # Intersect is bounded iff at least one child is bounded: that
@@ -560,7 +646,7 @@ def _infer_op_bbox(node: dict[str, Any], intervals: dict[str, Interval]) -> BBox
         last_err: BBoxInferenceError | None = None
         for c in children:
             try:
-                bounded.append(_infer_node_bbox(c, intervals))
+                bounded.append(_infer_node_bbox(c, intervals, level, dim))
             except BBoxInferenceError as exc:
                 last_err = exc
         if not bounded:
@@ -572,39 +658,60 @@ def _infer_op_bbox(node: dict[str, Any], intervals: dict[str, Interval]) -> BBox
     raise UnsupportedSDFNodeError(f"Unsupported op {op!r} for bbox inference")
 
 
-def _infer_transform_bbox(node: dict[str, Any], intervals: dict[str, Interval]) -> BBox:
+def _infer_union_bbox(
+    node: dict[str, Any], intervals: dict[str, Interval], level: float, dim: int
+) -> BBox:
+    """Box of a union. One that blends can read less than the lowest of its children.
+
+    Every blend rises with each child, so it is furthest below them where all are
+    equal. That is as far as the box looks for each of them.
+    """
+    op, children, depth = node["op"], list(node["children"]), 0.0
+    if op == "smooth_union":
+        # It folds from the left, and one that starts with another goes on with its
+        # fold, as in the chain that ``Part.computed_envelope`` builds. Taken one by
+        # one, the steps of a long chain would add up to far more than its ``k``.
+        children = [node]
+        steps: list[float] = []
+        while isinstance(children[0], dict) and children[0].get("op") == op:
+            first = children[0]
+            k = max(_scalar_interval(first["params"]["k"], intervals)[1], 0.0)
+            children[:1] = first["children"]
+            steps[:0] = [k] * (len(first["children"]) - 1)
+        for k in steps:
+            if depth < k:
+                depth += (k - depth) ** 2 / (4.0 * k)
+    elif op != "union":  # a softmin
+        k = max(_scalar_interval(node["params"]["k"], intervals)[1], 0.0)
+        depth = k * math.log(len(children))
+    # A list: a generator would add two calls a level, and unions can nest deep.
+    return _bbox_enclose([_infer_node_bbox(c, intervals, level + depth, dim) for c in children])
+
+
+def _infer_transform_bbox(
+    node: dict[str, Any], intervals: dict[str, Interval], level: float, dim: int
+) -> BBox:
     tf = node["transform"]
-    child_bbox = _infer_node_bbox(node["child"], intervals)
     params = node.get("params", {}) or {}
 
+    if tf in ("scale", "scale_axis"):
+        # Each axis takes its factor's whole range, so a live factor cannot let
+        # the box clip the part. The value is the child's times the least factor.
+        s = _axis_intervals(params["s"], dim, intervals, 1.0)
+        least = min(lo for lo, _hi in s[:dim])
+        if least <= 0.0:
+            raise UnsupportedSDFNodeError(f"{tf} factors must stay positive")
+        child_bbox = _infer_node_bbox(node["child"], intervals, level / least, dim)
+        ends = [sorted(child_bbox[j][i] * f for j in (0, 1) for f in s[i]) for i in range(3)]
+        return (_vec3(e[0] for e in ends), _vec3(e[-1] for e in ends))
+
+    child_bbox = _infer_node_bbox(node["child"], intervals, level, dim)
     if tf == "translate":
-        t = _vec_intervals(params["t"], 3, intervals)
+        t = _axis_intervals(params["t"], dim, intervals, 0.0)
         return (
             _vec3(child_bbox[0][i] + t[i][0] for i in range(3)),
             _vec3(child_bbox[1][i] + t[i][1] for i in range(3)),
         )
-    if tf == "scale":
-        s_lo, s_hi = _scalar_interval(params["s"], intervals)
-        if s_lo <= 0.0 <= s_hi:
-            raise UnsupportedSDFNodeError(
-                "Scale interval spans zero; unsupported for MVP bbox inference"
-            )
-        s_abs = max(abs(s_lo), abs(s_hi))
-        corners = _bbox_corners(child_bbox)
-        scaled = [_vec3(s_abs * c for c in corner) for corner in corners]
-        return _points_to_bbox(scaled)
-    if tf == "scale_axis":
-        # Each axis scales independently, across the whole bounds of its
-        # factor, so a live factor cannot let the box clip the part.
-        s = _vec_intervals(params["s"], 3, intervals)
-        if any(lo <= 0.0 for lo, _hi in s):
-            raise UnsupportedSDFNodeError("scale_axis factors must stay positive")
-        lo_out, hi_out = [], []
-        for i in range(3):
-            ends = [child_bbox[j][i] * f for j in (0, 1) for f in s[i]]
-            lo_out.append(min(ends))
-            hi_out.append(max(ends))
-        return (_vec3(lo_out), _vec3(hi_out))
     if tf in ("rotate_x", "rotate_y", "rotate_z"):
         if isinstance(params["angle"], (int, float)):
             return _rotate_bbox(child_bbox, tf, float(params["angle"]))
@@ -640,9 +747,10 @@ def _infer_transform_bbox(node: dict[str, Any], intervals: dict[str, Interval]) 
         )
         return ((-R, -R, cz0), (R, R, cz1))
     if tf == "mirror":
+        flat = [0.0] * (3 - dim)  # An outline's mirror has two components.
         n = _require_constant(params["n"])
         o = _require_constant(params["o"])
-        return _mirror_bbox(child_bbox, n, o)
+        return _mirror_bbox(child_bbox, [*n, *flat], [*o, *flat])
     if tf == "repeat_inf":
         raise UnsupportedSDFNodeError(f"Transform {tf!r} is unsupported for bbox inference")
     if tf == "repeat_finite":
@@ -650,39 +758,38 @@ def _infer_transform_bbox(node: dict[str, Any], intervals: dict[str, Interval]) 
         # `clamp(round(p/c), -l, l)` along each axis. The solid region thus
         # spans `child_bbox` inflated by `c * l[i]` in each axis direction.
         c = _scalar_abs_max(params["c"], intervals)
-        limits = _vec_abs_max(params["l"], 3, intervals)
-        return _inflate_bbox(child_bbox, tuple(c * li for li in limits))
+        limits = _axis_intervals(params["l"], dim, intervals, 0.0)
+        return _inflate_bbox(child_bbox, tuple(c * _abs_max(li) for li in limits))
     raise UnsupportedSDFNodeError(f"Unknown transform {tf!r}")
 
 
-def _infer_modifier_bbox(node: dict[str, Any], intervals: dict[str, Interval]) -> BBox:
+def _infer_modifier_bbox(
+    node: dict[str, Any], intervals: dict[str, Interval], level: float, dim: int
+) -> BBox:
     mod = node["modifier"]
-    child_bbox = _infer_node_bbox(node["child"], intervals)
     params = node.get("params", {}) or {}
-    if mod == "round":
-        r = _scalar_abs_max(params["r"], intervals)
-        return _inflate_bbox(child_bbox, (r, r, r))
-    if mod == "onion":
-        return child_bbox
+    if mod in ("round", "onion"):
+        # A round takes ``r`` off the child's value, and a shell its thickness off
+        # the value's size. One that takes less than nothing leaves less than the child.
+        taken = _scalar_interval(params["r" if mod == "round" else "thickness"], intervals)[1]
+        return _infer_node_bbox(node["child"], intervals, max(level + taken, 0.0), dim)
     if mod == "elongate":
-        h = _vec_abs_max(params["h"], 3, intervals)
-        return _inflate_bbox(child_bbox, h)
+        h = _axis_intervals(params["h"], dim, intervals, 0.0)
+        child_bbox = _infer_node_bbox(node["child"], intervals, level, dim)
+        return _inflate_bbox(child_bbox, [_abs_max(hi) for hi in h])
     raise UnsupportedSDFNodeError(f"Unknown modifier {mod!r}")
 
 
-def _infer_2d_to_3d_bbox(node: dict[str, Any], intervals: dict[str, Interval]) -> BBox:
-    """3D bbox for an ``extrusion`` or ``revolution`` node.
-
-    The child must be a 2D primitive (the 2D-to-3D lift is the only place a
-    2D SDF makes sense). 2D primitives are resolved via
-    :func:`_infer_2d_primitive_bbox`.
-    """
+def _infer_2d_to_3d_bbox(
+    node: dict[str, Any], intervals: dict[str, Interval], level: float
+) -> BBox:
+    """3D bbox for an ``extrusion`` or ``revolution`` of an outline."""
     method = node["method"]
     params = node.get("params", {}) or {}
-    (xlo, ylo), (xhi, yhi) = _infer_2d_primitive_bbox(node["child"], intervals)
+    (xlo, ylo), (xhi, yhi) = _infer_outline_bbox(node["child"], intervals, level)
 
     if method == "extrusion":
-        h = _scalar_abs_max(params["h"], intervals)
+        h = _scalar_abs_max(params["h"], intervals) + level
         return ((xlo, ylo, -h), (xhi, yhi, h))
 
     if method == "revolution":
@@ -698,25 +805,50 @@ def _infer_2d_to_3d_bbox(node: dict[str, Any], intervals: dict[str, Interval]) -
     raise UnsupportedSDFNodeError(f"Unknown 2d_to_3d method {method!r}")
 
 
-def _infer_loft_bbox(node: dict[str, Any], intervals: dict[str, Interval]) -> BBox:
+def _infer_loft_bbox(node: dict[str, Any], intervals: dict[str, Interval], level: float) -> BBox:
     """3D bbox for a ``loft``: union of the children's 2D AABBs (XY) crossed with
     the Z span of the section stations in ``params['z']``."""
     params = node.get("params", {}) or {}
-    boxes = [_infer_2d_primitive_bbox(c, intervals) for c in node["children"]]
+    across = level
+    if level and params.get("interp") == "shape":
+        # ``sdf_ops.loft_shape`` divides twice by how fast the outline moves along Z.
+        speed = _loft_speed(node, intervals)
+        slant = math.hypot(1.0, speed)
+        level *= math.sqrt(1.0 + speed / slant)
+        across = level * slant
+    boxes = [_infer_outline_bbox(c, intervals, across) for c in node["children"]]
     xlo = min(b[0][0] for b in boxes)
     ylo = min(b[0][1] for b in boxes)
     xhi = max(b[1][0] for b in boxes)
     yhi = max(b[1][1] for b in boxes)
     zis = [_scalar_interval(z, intervals) for z in params["z"]]
-    zlo = min(a for a, _ in zis)
-    zhi = max(b for _, b in zis)
+    zlo = min(a for a, _ in zis) - level
+    zhi = max(b for _, b in zis) + level
     return ((xlo, ylo, zlo), (xhi, yhi, zhi))
+
+
+def _loft_speed(node: dict[str, Any], intervals: dict[str, Interval]) -> float:
+    """Upper bound on ``sdf_ops.loft_shape_speed``, for a loft by shape.
+
+    A curve's sampled outline averages its control points, so it moves no faster.
+    """
+    children, params = node["children"], node["params"]
+    key = "vertices" if children[0]["kind"] == "polygon_2d" else "control_points"
+    outlines = [[_vec_intervals(v, 2, intervals) for v in c["params"][key]] for c in children]
+    stations = [_scalar_interval(z, intervals) for z in params["z"]]
+    speed = 0.0
+    for i in range(len(children) - 1):
+        steps = (
+            math.hypot(*(_abs_max(_interval_binop("-", b, a)) for a, b in zip(v, w, strict=True)))
+            for v, w in zip(outlines[i], outlines[i + 1], strict=True)
+        )
+        rise = _interval_binop("-", stations[i + 1], stations[i])
+        speed = max(speed, _over(max(steps), rise[0], "the height between two loft stations"))
+    return 3.0 * speed if params.get("smooth") else speed
 
 
 def _infer_2d_primitive_bbox(node: dict[str, Any], intervals: dict[str, Interval]) -> BBox2:
     """2D AABB for a 2D-primitive node, returned as ``((xlo, ylo), (xhi, yhi))``."""
-    if not isinstance(node, dict) or node.get("type") != "primitive":
-        raise UnsupportedSDFNodeError(f"2d_to_3d child must be a 2D primitive node, got {node!r}")
     kind = node["kind"]
     kw = node.get("params") or {}
 
@@ -786,7 +918,7 @@ def _infer_2d_primitive_bbox(node: dict[str, Any], intervals: dict[str, Interval
     raise UnsupportedSDFNodeError(f"Unsupported 2D primitive {kind!r}")
 
 
-def _infer_sweep_bbox(node: dict[str, Any], intervals: dict[str, Interval]) -> BBox:
+def _infer_sweep_bbox(node: dict[str, Any], intervals: dict[str, Interval], level: float) -> BBox:
     """3D bbox for a ``sweep`` node: the path's control-point hull inflated by
     the profile's in-plane extent. Conservative: the moving frame can orient
     the cross-section any way, so the farthest profile corner is added on every
@@ -800,12 +932,15 @@ def _infer_sweep_bbox(node: dict[str, Any], intervals: dict[str, Interval]) -> B
     ivs = [_vec_intervals(pt, 3, intervals) for pt in cps]
     lo = [min(iv[a][0] for iv in ivs) for a in range(3)]
     hi = [max(iv[a][1] for iv in ivs) for a in range(3)]
-    (pxlo, pylo), (pxhi, pyhi) = _infer_2d_primitive_bbox(node["child"], intervals)
+    (pxlo, pylo), (pxhi, pyhi) = _infer_outline_bbox(node["child"], intervals, level)
+    # At ``level`` this corner lies at least ``level`` further out, as much as a flat end can add.
     rad = math.sqrt(max(abs(pxlo), abs(pxhi)) ** 2 + max(abs(pylo), abs(pyhi)) ** 2)
     return (_vec3(lo[a] - rad for a in range(3)), _vec3(hi[a] + rad for a in range(3)))
 
 
-def _infer_deform_bbox(node: dict[str, Any], intervals: dict[str, Interval]) -> BBox:
+def _infer_deform_bbox(
+    node: dict[str, Any], intervals: dict[str, Interval], level: float, dim: int
+) -> BBox:
     """Conservative bbox for ``twist`` / ``bend`` / ``displace`` deforms.
 
     - ``twist`` rotates the xz plane around the Y axis; rotation preserves
@@ -819,9 +954,8 @@ def _infer_deform_bbox(node: dict[str, Any], intervals: dict[str, Interval]) -> 
       The bound therefore does not depend on the end angles at all -- which is
       what makes it safe under live pose params, whose values are not known
       when the box is inferred.
-    - ``displace`` adds a scalar field; the solid is contained in the
-      ``sup|field|``-shell around the original, so the bbox inflates by
-      that amplitude on every axis.
+    - ``displace`` adds a scalar field, so its solid lies where the child reads
+      at most ``sup|field|``.
 
     The twist/bend bounds are independent of the rate ``k``: they assume
     the worst case where the bend sweeps a full revolution. Use the
@@ -829,8 +963,8 @@ def _infer_deform_bbox(node: dict[str, Any], intervals: dict[str, Interval]) -> 
     box when ``k`` is small.
     """
     deform = node["deform"]
-    child_bbox = _infer_node_bbox(node["child"], intervals)
-    (xlo, ylo, zlo), (xhi, yhi, zhi) = child_bbox
+    level = _child_level(node, intervals, level)
+    (xlo, ylo, zlo), (xhi, yhi, zhi) = _infer_node_bbox(node["child"], intervals, level, dim)
 
     if deform == "twist":
         x_max = max(abs(xlo), abs(xhi))
@@ -857,10 +991,7 @@ def _infer_deform_bbox(node: dict[str, Any], intervals: dict[str, Interval]) -> 
         # XY grows by at most the largest factor anywhere on the ramp; Z is
         # untouched. Bounds, not values, for the same live-drag reason.
         kw = node.get("params") or {}
-        factors = [v for key in ("s_0", "s_1") for v in _scalar_interval(kw[key], intervals)]
-        if min(factors) <= 0.0:
-            raise UnsupportedSDFNodeError("taper_linear factors must stay positive")
-        f = max(factors)
+        f = max(v for key in ("s_0", "s_1") for v in _scalar_interval(kw[key], intervals))
         x_max = max(abs(xlo), abs(xhi)) * f
         y_max = max(abs(ylo), abs(yhi)) * f
         return ((-x_max, -y_max, zlo), (x_max, y_max, zhi))
@@ -874,15 +1005,47 @@ def _infer_deform_bbox(node: dict[str, Any], intervals: dict[str, Interval]) -> 
         return ((xlo, ylo, zlo + min(rises)), (xhi, yhi, zhi + max(rises)))
 
     if deform == "displace":
+        return ((xlo, ylo, zlo), (xhi, yhi, zhi))
+
+    raise UnsupportedSDFNodeError(f"Unknown deform {deform!r}")
+
+
+def _child_level(node: dict[str, Any], intervals: dict[str, Interval], level: float) -> float:
+    """What a deformation's child reads at most where the deformation reads ``level``.
+
+    The deformations named here multiply the child's value by a factor below 1, or
+    divide it, so that a stretch of space cannot make it read too much.
+    """
+    kw = node.get("params") or {}
+    if node["deform"] == "taper_linear":
+        least = min(_scalar_interval(kw[key], intervals)[0] for key in ("s_0", "s_1"))
+        if least <= 0.0:
+            raise UnsupportedSDFNodeError("taper_linear factors must stay positive")
+        return level / min(least, 1.0)
+    if node["deform"] == "shear_linear" and level:
+        rise, run = (
+            _interval_binop("-", *(_scalar_interval(kw[key], intervals) for key in keys))
+            for keys in (("dz_1", "dz_0"), ("u1", "u0"))
+        )
+        slope = _over(_abs_max(rise), _abs_min(run), "the length of a shear_linear's ramp")
+        return level * (slope + math.hypot(slope, 2.0)) / 2.0
+    if node["deform"] == "displace":
         field = node.get("field")
         if field is None:
             raise UnsupportedSDFNodeError(
                 "deform 'displace' requires a 'field' subtree on the node"
             )
         amplitude = _infer_field_amplitude(field, intervals)
-        return _inflate_bbox(child_bbox, (amplitude, amplitude, amplitude))
+        return level * (1.0 + _dividing_field_rate(field, intervals)) + amplitude
+    return level
 
-    raise UnsupportedSDFNodeError(f"Unknown deform {deform!r}")
+
+def _dividing_field_rate(field: Any, intervals: dict[str, Interval]) -> float:
+    """The slope bound that ``displace`` divides by, or 0 for a field without one."""
+    from software_defined_matter.sdf.lipschitz import UNKNOWN, _field_rate
+
+    rate = _field_rate(field, intervals)
+    return 0.0 if rate == UNKNOWN else rate
 
 
 def _infer_field_amplitude(node: Any, intervals: dict[str, Interval]) -> float:
@@ -965,14 +1128,36 @@ def _vec_intervals(value: Any, n: int, intervals: dict[str, Interval]) -> Interv
     return tuple(scalar for _ in range(n))
 
 
+def _axis_intervals(
+    value: Any, dim: int, intervals: dict[str, Interval], missing: float
+) -> IntervalVec:
+    """A range per axis. An outline has two axes, and ``missing`` stands for its third."""
+    return (*_vec_intervals(value, dim, intervals), (missing, missing))[:3]
+
+
+def _abs_max(interval: Interval) -> float:
+    return max(abs(interval[0]), abs(interval[1]))
+
+
+def _abs_min(interval: Interval) -> float:
+    return max(interval[0], -interval[1], 0.0)
+
+
+def _over(x: float, least: float, what: str) -> float:
+    """``x`` over the least that ``what`` can be, which has to be more than 0."""
+    if least <= 0.0:
+        raise UnsupportedSDFNodeError(
+            f"{what} can be 0, and then what a round, a shell or a blend adds has no bound"
+        )
+    return x / least
+
+
 def _scalar_abs_max(value: Any, intervals: dict[str, Interval]) -> float:
-    lo, hi = _scalar_interval(value, intervals)
-    return max(abs(lo), abs(hi))
+    return _abs_max(_scalar_interval(value, intervals))
 
 
 def _vec_abs_max(value: Any, n: int, intervals: dict[str, Interval]) -> tuple[float, ...]:
-    vec = _vec_intervals(value, n, intervals)
-    return tuple(max(abs(lo), abs(hi)) for lo, hi in vec)
+    return tuple(_abs_max(v) for v in _vec_intervals(value, n, intervals))
 
 
 def _interval_unop(op: str, child: Interval) -> Interval:

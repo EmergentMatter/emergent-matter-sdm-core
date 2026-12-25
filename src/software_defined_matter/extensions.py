@@ -151,7 +151,7 @@ class BBoxContext:
 
     ``intervals`` maps param names to value ranges. ``bbox(tree)`` bounds a 3-D
     subtree as ``((x0, y0, z0), (x1, y1, z1))``; ``bbox_2d(tree)`` bounds a 2-D
-    primitive as ``((x0, y0), (x1, y1))``. ``value_range(leaf)`` is ``(lo, hi)`` for
+    one as ``((x0, y0), (x1, y1))``. ``value_range(leaf)`` is ``(lo, hi)`` for
     one scalar payload leaf (a number, a ``$ref``, an expression); map it over a
     list's items for a vector.
     """

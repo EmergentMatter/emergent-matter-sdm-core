@@ -32,6 +32,7 @@ from software_defined_matter.dsl.expr import expr_param, expr_unop
 from software_defined_matter.glsl import emit_glsl
 from software_defined_matter.grid_sampling import material_bbox, resolve_bbox
 from software_defined_matter.motion_bounds import infer_motion_bounds
+from software_defined_matter.sdf import bbox as bbox_rules
 from software_defined_matter.sdf.bbox import (
     BBOX_BASIS_KEY,
     BBoxInferenceError,
@@ -314,6 +315,16 @@ def test_a_box_is_not_called_valid_when_a_relation_cannot_be_worked_out():
     part.params["r"].bounds = (0.5, 3.0)
     del part.params["a"]
     part.infer_bbox_from_sdf()
+    assert stored_bbox_status(part) == "stale"
+
+
+def test_a_box_inferred_under_older_rules_is_set_aside(monkeypatch):
+    """The rules of an older release can have stopped short of the part."""
+    part = _ball()
+    monkeypatch.setattr(bbox_rules, "_BOX_RULES", bbox_rules._BOX_RULES - 1)
+    part.infer_bbox_from_sdf()
+    assert stored_bbox_status(part) == "valid"
+    monkeypatch.undo()
     assert stored_bbox_status(part) == "stale"
 
 

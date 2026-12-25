@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import math
 
+import jax.numpy as jnp
 import pytest
 
 from software_defined_matter import (
@@ -25,6 +26,7 @@ from software_defined_matter.sdf.bbox import (
     infer_sdf_bbox,
     pad_bbox,
 )
+from software_defined_matter.sdf.compile import make_sdf_closure
 
 
 def _part_with_tree(tree, params=None):
@@ -180,6 +182,137 @@ def test_unbounded_primitive_raises():
     part = _part_with_tree(tree)
     with pytest.raises(UnsupportedSDFNodeError):
         infer_sdf_bbox(tree, part)
+
+
+# ---------------------------------------------------------------------------
+# A round, a shell and a blend take a length off their child's value. The box
+# holds what is left, however far out the child reads that length.
+# ``test_bbox_holds_every_shape.py`` asks every kind; these are exact values.
+# ---------------------------------------------------------------------------
+
+BLOCK = sdf_primitive("box", b=[4.0, 2.0, 1.0])
+ROUNDOFF = 1e-5  # of a float32 value a few millimetres across
+
+
+def _reads(tree, *point):
+    """The compiled field at one point."""
+    field = make_sdf_closure(tree, _part_with_tree(tree))
+    return float(field(jnp.asarray([point]), jnp.zeros((0,)))[0])
+
+
+def test_a_hex_prism_reaches_further_over_its_corners_than_over_its_flats():
+    tree = sdf_primitive("hex_prism", h=[3.0, 2.0])
+    corner = 2.0 * math.sqrt(3.0)
+    assert _reads(tree, corner, 0.0, 0.0) == pytest.approx(0.0, abs=ROUNDOFF)
+    lo, hi = infer_sdf_bbox(tree, _part_with_tree(tree))
+    assert hi == pytest.approx((corner, 3.0, 2.0), rel=1e-12)
+    assert lo == pytest.approx((-corner, -3.0, -2.0), rel=1e-12)
+
+
+def test_flush_faces_bulge_by_a_quarter_of_a_blends_radius():
+    tree = sdf_op("smooth_union", [BLOCK, BLOCK], k=4.0)
+    assert _reads(tree, 5.0, 0.0, 0.0) == pytest.approx(0.0, abs=ROUNDOFF)
+    assert infer_sdf_bbox(tree, _part_with_tree(tree)) == ((-5.0, -3.0, -2.0), (5.0, 3.0, 2.0))
+
+
+def test_a_blend_without_a_radius_adds_nothing():
+    tree = sdf_op("smooth_union", [BLOCK, BLOCK], k=0.0)
+    assert infer_sdf_bbox(tree, _part_with_tree(tree)) == ((-4.0, -2.0, -1.0), (4.0, 2.0, 1.0))
+
+
+def test_a_long_chain_of_blends_stays_under_one_blend_radius():
+    """Its steps fold as those of one blend do, also where each has a radius of its own."""
+    chain, drift = BLOCK, BLOCK
+    for i in range(1, 30):
+        chain = sdf_op("smooth_union", [chain, BLOCK], k=2.0)
+        drift = sdf_op("smooth_union", [drift, BLOCK], k=2.0 - 1e-6 * i)
+    one = sdf_op("smooth_union", [BLOCK] * 30, k=2.0)
+    part = _part_with_tree(one)
+    assert infer_sdf_bbox(chain, part) == infer_sdf_bbox(one, part)
+    assert infer_sdf_bbox(drift, part)[1] == pytest.approx(infer_sdf_bbox(one, part)[1], abs=1e-4)
+    top = infer_sdf_bbox(one, part)[1][0]
+    assert 5.5 < top < 6.0
+    assert _reads(one, top, 0.0, 0.0) == pytest.approx(0.0, abs=ROUNDOFF)
+
+
+def test_a_blend_adds_nothing_to_a_deeper_one_that_it_starts_with():
+    """The first four steps read 2.2 below the block, out of reach of a radius of 0.5."""
+    deep = sdf_op("smooth_union", [BLOCK] * 5, k=4.0)
+    tree = sdf_op("smooth_union", [deep, BLOCK], k=0.5)
+    part = _part_with_tree(tree)
+    assert infer_sdf_bbox(tree, part) == infer_sdf_bbox(deep, part)
+
+
+def test_a_part_that_is_joined_in_a_loop_has_a_box():
+    """Each round nests one union deeper, so a level may take only a few calls."""
+    tree = BLOCK
+    for x in range(1, 280):
+        tree = sdf_op("union", [tree, sdf_transform("translate", BLOCK, t=[float(x), 0.0, 0.0])])
+    assert infer_sdf_bbox(tree, _part_with_tree(tree)) == ((-4.0, -2.0, -1.0), (283.0, 2.0, 1.0))
+
+
+@pytest.mark.parametrize("op", ["softmin_many", "softmin_chunked"])
+def test_a_softmin_of_equal_children_reaches_its_radius_times_the_log_of_their_count(op):
+    tree = sdf_op(op, [BLOCK] * 5, k=0.5)
+    out = 0.5 * math.log(5.0)
+    assert _reads(tree, 4.0 + out, 0.0, 0.0) == pytest.approx(0.0, abs=ROUNDOFF)
+    _lo, hi = infer_sdf_bbox(tree, _part_with_tree(tree))
+    assert hi == pytest.approx((4.0 + out, 2.0 + out, 1.0 + out), rel=1e-12)
+
+
+def test_a_shell_reaches_its_thickness_past_the_solid():
+    tree = sdf_modifier("onion", BLOCK, thickness=0.5)
+    assert _reads(tree, 4.5, 0.0, 0.0) == pytest.approx(0.0, abs=ROUNDOFF)
+    assert infer_sdf_bbox(tree, _part_with_tree(tree)) == ((-4.5, -2.5, -1.5), (4.5, 2.5, 1.5))
+
+
+def test_a_round_moves_a_prisms_corner_out_by_twice_its_radius():
+    """The prism measures to its sides, and two of them meet at 60 degrees at y = 5."""
+    tree = sdf_modifier("round", sdf_primitive("tri_prism", h=[5.0, 2.0]), r=0.5)
+    assert _reads(tree, 0.0, 6.0, 0.0) == pytest.approx(0.0, abs=ROUNDOFF)
+    assert infer_sdf_bbox(tree, _part_with_tree(tree))[1][1:] == (6.0, 2.5)
+
+
+def test_a_round_that_takes_material_away_leaves_the_childs_box():
+    tree = sdf_modifier("round", BLOCK, r=-0.5)
+    assert infer_sdf_bbox(tree, _part_with_tree(tree)) == ((-4.0, -2.0, -1.0), (4.0, 2.0, 1.0))
+
+
+def test_a_round_has_no_bound_where_a_radius_of_its_child_can_reach_zero():
+    """Such an ellipsoid reads almost nothing far out along its longer axes."""
+    flat = sdf_primitive("ellipsoid", r=[5.0, 5.0, make_param_ref("r")])
+    tree = sdf_modifier("round", flat, r=0.5)
+    part = _part_with_tree(tree, {"r": Param("r", 1.0, free=True, bounds=(0.0, 2.0))})
+    with pytest.raises(UnsupportedSDFNodeError, match="ellipsoid's radius can be 0"):
+        infer_sdf_bbox(tree, part)
+    assert infer_sdf_bbox(flat, part) == ((-5.0, -5.0, -2.0), (5.0, 5.0, 2.0))
+    assert infer_sdf_bbox(tree, part, mode="values") == ((-7.5, -7.5, -1.5), (7.5, 7.5, 1.5))
+
+
+# ---------------------------------------------------------------------------
+# Over a range of values
+# ---------------------------------------------------------------------------
+
+
+def test_a_scaled_part_keeps_the_place_it_has_at_the_least_factor():
+    ball = sdf_transform("translate", sdf_primitive("sphere", r=1.0), t=[10.0, 0.0, 0.0])
+    tree = sdf_transform("scale", ball, s=make_param_ref("s"))
+    part = _part_with_tree(tree, {"s": Param("s", 1.0, free=True, bounds=(1.0, 2.0))})
+    assert infer_sdf_bbox(tree, part) == ((9.0, -2.0, -2.0), (22.0, 2.0, 2.0))
+
+
+def test_a_scale_that_can_turn_the_solid_inside_out_has_no_box():
+    tree = sdf_transform("scale", BLOCK, s=-1.0)
+    assert _reads(tree, 100.0, 0.0, 0.0) < 0.0
+    with pytest.raises(UnsupportedSDFNodeError, match="scale factors must stay positive"):
+        infer_sdf_bbox(tree, _part_with_tree(tree))
+
+
+def test_a_cone_is_boxed_at_its_widest_angle():
+    """The angle's sine is fixed and its cosine ranges, so the smallest cosine is the widest."""
+    tree = sdf_primitive("cone", c=[0.6, make_param_ref("c")], h=4.0)
+    part = _part_with_tree(tree, {"c": Param("c", 0.8, free=True, bounds=(0.4, 0.8))})
+    assert infer_sdf_bbox(tree, part)[1] == pytest.approx((6.0, 6.0, 4.0), rel=1e-12)
 
 
 # ---------------------------------------------------------------------------
@@ -417,16 +550,36 @@ def test_revolution_with_trapezoid_2d():
     assert bbox == ((-3.0, -3.0, -2.0), (3.0, 3.0, 2.0))
 
 
-def test_2d_to_3d_rejects_non_primitive_child():
-    """2D-to-3D lifts only accept a 2D primitive as child."""
-    tree = sdf_2d_to_3d(
-        "extrusion",
-        sdf_op("union", [sdf_primitive("circle_2d", r=1.0)]),
-        h=2.0,
-    )
-    part = _part_with_tree(tree)
-    with pytest.raises(UnsupportedSDFNodeError, match="2D primitive"):
-        infer_sdf_bbox(tree, part)
+def test_an_outline_in_several_shapes_has_a_box():
+    """A disc, and a slab blended onto it 3 to its right and 1 up."""
+    disc = sdf_primitive("circle_2d", r=2.0)
+    slab = sdf_transform("translate", sdf_primitive("box_2d", b=[3.0, 1.0]), t=[3.0, 1.0])
+    flat = sdf_op("smooth_union", [disc, slab], k=2.0)
+    tree = sdf_2d_to_3d("extrusion", flat, h=2.0)
+    assert infer_sdf_bbox(tree, _part_with_tree(tree)) == ((-2.5, -2.5, -2.0), (6.5, 2.5, 2.0))
+
+
+def test_a_round_around_a_scaled_outline_adds_its_radius_once():
+    disc = sdf_transform("scale", sdf_primitive("circle_2d", r=2.0), s=2.0)
+    tree = sdf_2d_to_3d("extrusion", sdf_modifier("round", disc, r=1.0), h=3.0)
+    assert infer_sdf_bbox(tree, _part_with_tree(tree)) == ((-5.0, -5.0, -3.0), (5.0, 5.0, 3.0))
+
+
+@pytest.mark.parametrize(
+    ("solid", "message"),
+    [
+        (sdf_primitive("sphere", r=1.0), "Unsupported 2D primitive 'sphere'"),
+        (
+            sdf_2d_to_3d("extrusion", sdf_primitive("circle_2d", r=1.0), h=1.0),
+            "An outline cannot hold a '2d_to_3d' node",
+        ),
+    ],
+    ids=["primitive", "lift"],
+)
+def test_an_outline_holds_no_solid(solid, message):
+    tree = sdf_2d_to_3d("extrusion", sdf_op("union", [solid]), h=2.0)
+    with pytest.raises(UnsupportedSDFNodeError, match=message):
+        infer_sdf_bbox(tree, _part_with_tree(tree))
 
 
 # ---------------------------------------------------------------------------

@@ -115,8 +115,8 @@ def _walk(node: Any, *, can_be_unbounded: bool, region_name: str) -> None:
         return
 
     if node_type == "2d_to_3d":
-        # 2D primitives are the only thing a 2d_to_3d node can wrap, and
-        # they are inherently bounded: nothing further to check.
+        # An outline is built from 2D primitives, and every one of them is
+        # bounded: nothing further to check.
         return
 
     if node_type == "extension":

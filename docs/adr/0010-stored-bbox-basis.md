@@ -21,7 +21,7 @@ A writer that persists a cached box also writes `metadata["bbox_basis"]` beside 
 - the source: `"inferred"` from `Part.infer_bbox_from_sdf`, or `"tightened"` from `tighten_part_bbox`;
 - the inference mode, `"bounds"` or `"values"`;
 - the box it describes;
-- a fingerprint of the part's envelope together with the parameter intervals that mode takes from the part.
+- a fingerprint of the part's envelope together with the parameter intervals that mode takes from the part and the version of the inference rules. When the rules change what they give, a cache made under the old ones is reported stale once.
 
 An author can mark a chosen box explicitly with `{"source": "authored"}`. An authored box needs no fingerprint, because it is not derived from the part.
 

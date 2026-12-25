@@ -160,9 +160,7 @@ def reflect_plane(p, n, o):
     Dimension-agnostic **at evaluation time**: ``n`` and ``o`` are ``(D,)`` with
     ``D = p.shape[-1]``, so it mirrors 2-D profiles as well as 3-D solids, and
     batching over leading point dims follows for free, as with
-    :func:`tf_translate`. Analytic bbox inference is 3-D only, however: a 2-D
-    mirror cannot currently reach 3-D, because ``2d_to_3d`` requires a bare 2-D
-    primitive as its child.
+    :func:`tf_translate`.
     """
     p = jnp.asarray(p)
     n = jnp.asarray(n)
