@@ -198,6 +198,20 @@ def test_twist_bound_grows_with_the_domain():
     assert rate(2.0) < rate(6.0) < rate(12.0)
 
 
+def test_a_rate_at_current_values_works_out_a_relation_that_its_input_has_left_behind():
+    """The twist is 2 a. Setting ``a`` by hand leaves the stored twist at its old value."""
+    double = {"type": "binop", "op": "*", "lhs": make_param_ref("a"), "rhs": 2.0}
+    ball = sdf_primitive("sphere", r=3.0)
+
+    def rate(k, params=()):
+        tree = sdf_deform("twist", ball, k=k)
+        part = _part(tree, params)
+        return infer_sdf_max_rate(tree, part, mode="values", domain=((-3.0,) * 3, (3.0,) * 3))
+
+    left_behind = [Param("a", 0.3), Param("k", 0.2, expr=double)]
+    assert rate(make_param_ref("k"), left_behind) == pytest.approx(rate(0.6), rel=1e-12)
+
+
 # ---------------------------------------------------------------------------
 # Unknown must be infinite, never an optimistic guess
 # ---------------------------------------------------------------------------

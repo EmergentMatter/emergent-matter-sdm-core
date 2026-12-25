@@ -309,6 +309,14 @@ def test_a_relation_driven_radius_sets_the_box_aside_when_its_input_moves_inside
     assert _contains(*_domain(part), GROWN_POINT)
 
 
+def test_a_box_is_not_called_valid_when_a_relation_cannot_be_worked_out():
+    part = _relation_ball()
+    part.params["r"].bounds = (0.5, 3.0)
+    del part.params["a"]
+    part.infer_bbox_from_sdf()
+    assert stored_bbox_status(part) == "stale"
+
+
 def test_metric_compilation_sets_a_stale_box_aside():
     part = _ball()
     part.infer_bbox_from_sdf()

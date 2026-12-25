@@ -18,6 +18,7 @@ from software_defined_matter import (
     sdf_primitive,
     sdf_transform,
 )
+from software_defined_matter.sdf import bbox as bbox_rules
 from software_defined_matter.sdf.bbox import (
     UnboundedParamError,
     UnsupportedSDFNodeError,
@@ -41,6 +42,43 @@ def test_sphere_bbox_from_param_bounds():
     )
     bbox = infer_sdf_bbox(tree, part)
     assert bbox == ((-20.0, -20.0, -20.0), (20.0, 20.0, 20.0))
+
+
+BALL = sdf_primitive("sphere", r=make_param_ref("r"))
+DOUBLE = {"type": "binop", "op": "*", "lhs": make_param_ref("a"), "rhs": 2.0}
+
+
+def _ball_of(relation):
+    """A ball whose radius ``r`` follows ``a``. ``a`` is 3, and ``r`` is stored as 2."""
+    return _part_with_tree(BALL, {"a": Param("a", 3.0), "r": Param("r", 2.0, expr=relation)})
+
+
+@pytest.mark.parametrize("mode", ["values", "bounds"])
+def test_a_box_works_out_a_relation_that_its_input_has_left_behind(mode):
+    """Setting an input by hand leaves the value stored for a relation as it was."""
+    assert infer_sdf_bbox(BALL, _ball_of(DOUBLE), mode=mode) == ((-6.0,) * 3, (6.0,) * 3)
+
+
+def test_a_relation_that_reads_another_one_gets_its_value_first():
+    part = _ball_of({"type": "binop", "op": "+", "lhs": make_param_ref("b"), "rhs": 1.0})
+    part.params["b"] = Param("b", 0.0, expr=DOUBLE)  # stands behind the one that reads it
+    assert infer_sdf_bbox(BALL, part, mode="values")[1] == (7.0, 7.0, 7.0)
+
+
+def test_only_an_operator_that_intervals_lack_takes_the_slow_evaluator(monkeypatch):
+    exponential = {"type": "unop", "op": "exp", "child": make_param_ref("a")}
+    _, hi = infer_sdf_bbox(BALL, _ball_of(exponential), mode="values")
+    assert hi == pytest.approx((math.exp(3.0),) * 3, rel=1e-6)  # float32
+    monkeypatch.setattr(bbox_rules, "_evaluated", None)
+    assert infer_sdf_bbox(BALL, _ball_of(DOUBLE), mode="values")[1] == (6.0, 6.0, 6.0)
+
+
+def test_a_relation_to_a_param_that_is_not_there_stops_only_the_shape_that_reads_it():
+    part = _ball_of(make_param_ref("gone"))
+    with pytest.raises(UnboundedParamError, match="'r'"):
+        infer_sdf_bbox(BALL, part, mode="values")
+    unit = sdf_primitive("sphere", r=1.0)
+    assert infer_sdf_bbox(unit, part, mode="values") == ((-1.0,) * 3, (1.0,) * 3)
 
 
 def test_csg_subtract_uses_minuend_bbox():

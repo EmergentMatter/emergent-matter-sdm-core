@@ -79,18 +79,20 @@ def build_param_intervals(part: Part, *, mode: str = "bounds") -> dict[str, Inte
     """Per-param intervals for interval arithmetic over an SDF tree.
 
     ``mode='bounds'`` gives each free param its full ``Param.bounds``;
-    ``mode='values'`` pins every param to its current value. Shared with
+    ``mode='values'`` pins every param to its current value. A derived param
+    without bounds of its own is at what its expression gives now, in both. One
+    whose expression names a param the part lacks is left out, and reading it
+    raises :class:`UnboundedParamError`. Shared with
     :mod:`software_defined_matter.sdf.lipschitz`, which walks the same trees
     with the same interval semantics.
     """
     if mode not in ("bounds", "values"):
         raise ValueError(f"mode must be 'bounds' or 'values', got {mode!r}")
+    now = _current_intervals(part)
+    if mode == "values":
+        return now
     intervals: dict[str, Interval] = {}
     for name, param in part.params.items():
-        if mode == "values":
-            v = float(param.numeric_value())
-            intervals[name] = (v, v)
-            continue
         # POSE params (kinematic DOFs) are typically fixed with bounds=None,
         # but a viewer scrubs them across ui.explore_bounds: a bounds-mode
         # box must cover the whole pose envelope or AABB pruning amputates
@@ -106,9 +108,8 @@ def build_param_intervals(part: Part, *, mode: str = "bounds") -> dict[str, Inte
             intervals[name] = (min(lo, hi), max(lo, hi))
             continue
         # Fixed params without optimisation bounds still have a finite value.
-        if not param.free:
-            v = float(param.numeric_value())
-            intervals[name] = (v, v)
+        if not param.free and name in now:
+            intervals[name] = now[name]
     return intervals
 
 
@@ -256,24 +257,49 @@ def _basis_holds(part: Part, basis: dict[str, Any]) -> bool:
     """Whether a cache's envelope, intervals and current values still match its basis."""
     try:
         fingerprint, intervals = _basis_fingerprint(part, basis["mode"])
-        values = _current_values(part)
+        now = _current_intervals(part)
     except (BBoxInferenceError, TypeError, ValueError):
         return False
     if fingerprint != basis.get("fingerprint"):
         return False
     # Bounds mode keeps a bounded parameter's whole range, so its value may
-    # move inside it. Relation values are evaluated fresh: a cached one can lag
-    # the parameters it is computed from.
-    return all(lo <= values[name] <= hi for name, (lo, hi) in intervals.items())
+    # move inside it.
+    return all(name in now and lo <= now[name][0] <= hi for name, (lo, hi) in intervals.items())
 
 
-def _current_values(part: Part) -> dict[str, float]:
-    """Each parameter's value now, with relations evaluated rather than read from cache."""
-    values = part.derived_values()
+def _current_intervals(part: Part) -> dict[str, Interval]:
+    """Each parameter at its value now, as an interval of no width.
+
+    A relation is worked out from its inputs, because the value stored for it can
+    be older than they are. Plain arithmetic takes 0.2 ms for fifty relations, and
+    the evaluator 5 ms, so it is asked only for an operator that intervals lack.
+    """
+    now: dict[str, Interval] = {}
     for name, param in part.params.items():
-        if name not in values:
-            values[name] = float(param.numeric_value())
-    return values
+        if param.expr is None:
+            v = float(param.numeric_value())
+            now[name] = (v, v)
+    for name in part.derived_order():  # inputs before outputs
+        expr = part.params[name].expr
+        try:
+            now[name] = _scalar_interval(expr, now)
+        except UnboundedParamError:
+            continue
+        except (UnsupportedExprError, ArithmeticError):
+            v = _evaluated(expr, part, now)
+            now[name] = (v, v)
+    return now
+
+
+def _evaluated(expr: Any, part: Part, now: dict[str, Interval]) -> float:
+    """``expr`` by the evaluator that the compiled field uses, at the values ``now``."""
+    import jax.numpy as jnp
+
+    from software_defined_matter.dsl.expr import eval_expr_pure
+    from software_defined_matter.dsl.resolve import make_binding
+
+    known = make_binding(part).layered(now, lambda name, _free: jnp.asarray(now[name][0]))
+    return float(eval_expr_pure(expr, known, jnp.zeros(0)))
 
 
 def _infer_node_bbox(node: dict[str, Any], intervals: dict[str, Interval]) -> BBox:
