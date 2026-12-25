@@ -57,7 +57,14 @@ a rectangle exactly one cell wide, and the count of samples falling inside such
 a band is an integer that jumps. On a cube whose faces land midway between
 sample points it counts nothing at all. It therefore keeps a smooth delta of
 width ``0.7 h`` (see :data:`SURFACE_DELTA_CELLS`), at the cost of no longer
-being exactly ``jax.grad`` of ``volume``.
+being exactly ``jax.grad`` of ``volume``. That delta has no compact support: it
+reaches several cells past the surface, so ``surface_area`` samples a rim of
+extra cells around the box and counts only surface that lies inside the box.
+Smoothing the edges leaves the area of a cube about half a percent low at 64
+cells. The slope of its area is within about 3% wherever the cube sits on the
+grid, and a finer grid does not improve that. A plate four cells thick, about the
+thinnest :func:`check_grid_resolution` accepts, can read about 4% low in area and
+7% low in slope.
 
 Sampling-domain contract
 ------------------------
@@ -121,6 +128,19 @@ GRID_PHASE = (math.sqrt(5.0) - 1.0) / 2.0 - 0.5
 #: Width of ``surface_area``'s smooth delta, in cells. Narrower bands make the
 #: sample count inside the band jump; wider ones smooth away real curvature.
 SURFACE_DELTA_CELLS = 0.7
+
+#: Reach of that delta on each side of the surface, in delta widths. At this
+#: distance it has fallen to about a thousandth of its peak. ``surface_area``
+#: samples a rim this wide around the sampling box.
+_SURFACE_DELTA_REACH = 8.0
+
+#: Extra offset of ``surface_area``'s samples on each axis, in cells, on top of
+#: :data:`GRID_PHASE`. With one offset for all three axes, rows of samples land on
+#: the diagonal planes where two faces of a box are equally near. The gradient
+#: there is an average of the two, which put the slope of a cube's area up to 4%
+#: off at any resolution. With these, samples sit at the fractional part of
+#: ``sqrt(2)`` along a cell in y and of ``sqrt(3)`` in z.
+_SURFACE_AXIS_OFFSETS = (0.0, math.sqrt(2.0) - 1.5 - GRID_PHASE, math.sqrt(3.0) - 1.5 - GRID_PHASE)
 
 #: Voxels required across the thinnest nameable feature. Below this an oblique
 #: wall is over-counted by more than a percent or so, and by tens of percent
@@ -411,22 +431,53 @@ def _metric_surface_area(
     cell_size: float | None = None,
     **_: Any,
 ) -> jnp.ndarray:
-    grid, d_h, _band_unused = _grid_and_band(part, bbox, grid_resolution, args, cell_size)
+    """Area of the surface that lies inside the sampling box.
+
+    The delta reaches several cells past the surface and the box stops about half
+    a cell past the part, so the grid is extended by a rim wide enough for the
+    whole band. The rim adds samples on top of ``metric_grid_cap``; the cells
+    stay the size every other metric uses.
+
+    An authored box may crop the part. Surface out in the rim is then not the
+    caller's, but its band overlaps the box. Each sample therefore counts for the
+    surface point nearest to it, and only when that point is inside the box.
+    """
+    from software_defined_matter.sdf.bbox import pad_bbox, stored_bbox
+
+    d_h = float(cell_size) if cell_size is not None else _cell_size(bbox, grid_resolution)
+    d_delta_cells = float(args.get("delta_cells", SURFACE_DELTA_CELLS))
+    n_rim = math.ceil(_SURFACE_DELTA_REACH * d_delta_cells)
+    n_x, n_y, n_z = (n + 2 * n_rim for n in _res3(grid_resolution))
+    points = _voxel_grid(pad_bbox(bbox, n_rim * d_h), (n_x, n_y, n_z)).reshape(-1, 3)
+    points = points + d_h * jnp.asarray(_SURFACE_AXIS_OFFSETS)
 
     def sdf_scalar(p: jnp.ndarray) -> jnp.ndarray:
         return sdf(p[None, :])[0]
 
-    grad_fn = jax.vmap(jax.grad(sdf_scalar))
-    flat = grid.reshape(-1, 3)
-    grads = grad_fn(flat)
-    grad_norm = jnp.linalg.norm(grads, axis=-1).reshape(grid.shape[:-1])
+    d, grads = jax.vmap(jax.value_and_grad(sdf_scalar))(points)
+    grad_norm = jnp.linalg.norm(grads, axis=-1)
 
     # A smooth delta, NOT the derivative of fraction_filled. The one-cell
     # rectangle that derivative gives holds an integer number of samples, and
     # on a cube whose faces land midway between samples that integer is zero.
-    tau = float(args.get("delta_cells", SURFACE_DELTA_CELLS)) * d_h
-    delta = _soft_delta(sdf(grid), tau)
-    return jnp.sum(grad_norm * delta) * d_h**3
+    weight = grad_norm * _soft_delta(d, d_delta_cells * d_h)
+    own_box = stored_bbox(part)
+    if own_box is not None:
+        # One Newton step along the gradient lands on the nearest surface point.
+        sq_norm = grad_norm**2
+        step = d / jnp.where(sq_norm > 0.0, sq_norm, 1.0)
+        foot = points - step[:, None] * grads
+        # At the grid cap the sampling box can end less than half a cell past the
+        # authored one, so the half cell is measured from the authored box too.
+        lo = jnp.minimum(jnp.asarray(bbox[0]), jnp.asarray(own_box[0]) - 0.5 * d_h)
+        hi = jnp.maximum(jnp.asarray(bbox[1]), jnp.asarray(own_box[1]) + 0.5 * d_h)
+        depth = jnp.min(jnp.minimum(foot - lo, hi - foot), axis=-1)
+        # The same one-cell ramp as the occupancy, so the area has a slope when
+        # the surface moves across the side of the box. A part that just fits its
+        # box is half a cell deep, exactly where the ramp ends. The hundredth of a
+        # cell keeps rounding from deciding which side of that end it is on.
+        weight = weight * fraction_filled(-depth - 0.01 * d_h, d_h)
+    return jnp.sum(weight) * d_h**3
 
 
 @register_metric("mass")
