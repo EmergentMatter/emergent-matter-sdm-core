@@ -26,13 +26,15 @@ from software_defined_matter.sdf._helpers import (
     _azimuth,
     _check_axis_vector,
     _clamp,
+    _corner_distance,
     _dot2,
     _length,
     _sign,
     _sqrt_safe,
     _unit,
+    _with_face_slope,
 )
-from software_defined_matter.sdf.sdf_ops import op_subtract
+from software_defined_matter.sdf.sdf_ops import _poly_sdf_batched, op_subtract
 
 # ===========================================================================
 # 3-D Exact Primitives  (Inigo Quilez)
@@ -50,7 +52,7 @@ def box(p, b):
     b = jnp.asarray(b)
     _check_axis_vector("box.b", b, p)
     q = jnp.abs(p) - b
-    return _length(jnp.maximum(q, 0.0)) + jnp.minimum(jnp.max(q, axis=-1), 0.0)
+    return _corner_distance(q)
 
 
 def round_box(p, b, r):
@@ -59,7 +61,7 @@ def round_box(p, b, r):
     b = jnp.asarray(b)
     _check_axis_vector("round_box.b", b, p)
     q = jnp.abs(p) - b + r
-    return _length(jnp.maximum(q, 0.0)) + jnp.minimum(jnp.max(q, axis=-1), 0.0) - r
+    return _corner_distance(q) - r
 
 
 def box_frame(p, b, e):
@@ -71,15 +73,9 @@ def box_frame(p, b, e):
     q = jnp.abs(p2 + e) - e
     px, py, pz = p2[..., 0], p2[..., 1], p2[..., 2]
     qx, qy, qz = q[..., 0], q[..., 1], q[..., 2]
-    d1 = _length(jnp.maximum(jnp.stack([px, qy, qz], axis=-1), 0.0)) + jnp.minimum(
-        jnp.maximum(px, jnp.maximum(qy, qz)), 0.0
-    )
-    d2 = _length(jnp.maximum(jnp.stack([qx, py, qz], axis=-1), 0.0)) + jnp.minimum(
-        jnp.maximum(qx, jnp.maximum(py, qz)), 0.0
-    )
-    d3 = _length(jnp.maximum(jnp.stack([qx, qy, pz], axis=-1), 0.0)) + jnp.minimum(
-        jnp.maximum(qx, jnp.maximum(qy, pz)), 0.0
-    )
+    d1 = _corner_distance(jnp.stack([px, qy, qz], axis=-1))
+    d2 = _corner_distance(jnp.stack([qx, py, qz], axis=-1))
+    d3 = _corner_distance(jnp.stack([qx, qy, pz], axis=-1))
     return jnp.minimum(jnp.minimum(d1, d2), d3)
 
 
@@ -309,8 +305,14 @@ def cone(p, c, h):
     )
     k = _sign(q_vec[1])
     d = jnp.minimum(_dot2(a), _dot2(b))
-    s = jnp.maximum(k * (w[..., 0] * q_vec[1] - w[..., 1] * q_vec[0]), k * (w[..., 1] - q_vec[1]))
-    return _sqrt_safe(d) * _sign(s)
+    slant = k * (w[..., 0] * q_vec[1] - w[..., 1] * q_vec[0])
+    base = k * (w[..., 1] - q_vec[1])
+    d_signed = _sqrt_safe(d) * _sign(jnp.maximum(slant, base))
+    along = jnp.sum(w * q_vec, axis=-1)
+    on_slant = (_dot2(a) < _dot2(b)) & (along >= 0.0) & (along <= _dot2(q_vec))
+    on_base = (_dot2(b) < _dot2(a)) & (w[..., 0] <= q_vec[0])
+    face = jnp.where(on_slant, slant / _length(q_vec), base)
+    return _with_face_slope(d_signed, face, on_slant | on_base)
 
 
 def plane(p, n, h):
@@ -347,24 +349,19 @@ def hex_prism(p, h):
     pxy = p2[..., :2]
     dot_kxy = jnp.sum(k[:2] * pxy, axis=-1)
     pxy = pxy - 2.0 * jnp.minimum(dot_kxy, 0.0)[..., None] * k[:2]
-    d = jnp.stack(
-        [
-            _length(
-                pxy
-                - jnp.stack(
-                    [
-                        _clamp(pxy[..., 0], -k[2] * h[0], k[2] * h[0]),
-                        jnp.full_like(pxy[..., 1], h[0]),
-                    ],
-                    axis=-1,
-                )
-            )
-            * _sign(pxy[..., 1] - h[0]),
-            p2[..., 2] - h[1],
-        ],
-        axis=-1,
-    )
-    return jnp.minimum(jnp.max(d, axis=-1), 0.0) + _length(jnp.maximum(d, 0.0))
+    side = _length(
+        pxy
+        - jnp.stack(
+            [
+                _clamp(pxy[..., 0], -k[2] * h[0], k[2] * h[0]),
+                jnp.full_like(pxy[..., 1], h[0]),
+            ],
+            axis=-1,
+        )
+    ) * _sign(pxy[..., 1] - h[0])
+    side = _with_face_slope(side, pxy[..., 1] - h[0], jnp.abs(pxy[..., 0]) <= k[2] * h[0])
+    d = jnp.stack([side, p2[..., 2] - h[1]], axis=-1)
+    return _corner_distance(d)
 
 
 def tri_prism(p, h):
@@ -399,30 +396,35 @@ def capsule(p, a, b, r):
 def capped_cylinder(p, h, r):
     """Exact SDF for a capped cylinder of half-height h and radius r."""
     d = jnp.stack([jnp.abs(_length(p[..., :2])) - r, jnp.abs(p[..., 2]) - h], axis=-1)
-    return jnp.minimum(jnp.max(d, axis=-1), 0.0) + _length(jnp.maximum(d, 0.0))
+    return _corner_distance(d)
 
 
 def rounded_cylinder(p, ra, rb, h):
     """Exact SDF for a rounded cylinder."""
     d = jnp.stack([_length(p[..., :2]) - 2.0 * ra + rb, jnp.abs(p[..., 2]) - h], axis=-1)
-    return jnp.minimum(jnp.max(d, axis=-1), 0.0) + _length(jnp.maximum(d, 0.0)) - rb
+    return _corner_distance(d) - rb
 
 
 def capped_cone(p, h, r1, r2):
     """Exact SDF for a capped cone."""
-    q = jnp.stack([_length(p[..., :2]), p[..., 2]], axis=-1)
+    return _tapered_distance(jnp.stack([_length(p[..., :2]), p[..., 2]], axis=-1), h, r1, r2)
+
+
+def _tapered_distance(q, h, r1, r2):
+    """Distance to a trapezoid, given ``q0 >= 0``: the profile of :func:`capped_cone`
+    in ``(radius, z)`` and of :func:`trapezoid_2d` in ``(|x|, y)``."""
     k1 = jnp.array([r2, h])
     k2 = jnp.array([r2 - r1, 2.0 * h])
-    ca = jnp.stack(
-        [
-            q[..., 0] - jnp.minimum(q[..., 0], jnp.where(q[..., 1] < 0.0, r1, r2)),
-            jnp.abs(q[..., 1]) - h,
-        ],
-        axis=-1,
-    )
-    cb = q - k1 + k2 * _clamp(jnp.sum((k1 - q) * k2, axis=-1) / _dot2(k2), 0.0, 1.0)[..., None]
+    r_cap = jnp.where(q[..., 1] < 0.0, r1, r2)
+    ca = jnp.stack([q[..., 0] - jnp.minimum(q[..., 0], r_cap), jnp.abs(q[..., 1]) - h], axis=-1)
+    along = jnp.sum((k1 - q) * k2, axis=-1) / _dot2(k2)
+    cb = q - k1 + k2 * _clamp(along, 0.0, 1.0)[..., None]
     s = jnp.where((cb[..., 0] < 0.0) & (ca[..., 1] < 0.0), -1.0, 1.0)
-    return s * _sqrt_safe(jnp.minimum(_dot2(ca), _dot2(cb)))
+    d = s * _sqrt_safe(jnp.minimum(_dot2(ca), _dot2(cb)))
+    side = (k2[1] * (q[..., 0] - r2) - k2[0] * (q[..., 1] - h)) / _length(k2)
+    on_cap = (_dot2(ca) < _dot2(cb)) & (q[..., 0] <= r_cap)
+    on_side = (_dot2(cb) < _dot2(ca)) & (along >= 0.0) & (along <= 1.0)
+    return _with_face_slope(d, jnp.where(on_cap, ca[..., 1], side), on_cap | on_side)
 
 
 def solid_angle(p, c, ra):
@@ -436,7 +438,10 @@ def solid_angle(p, c, ra):
     q = jnp.stack([_length(p[..., :2]), p[..., 2]], axis=-1)
     l_dist = _length(q) - ra
     m = _length(q - c * _clamp(jnp.sum(q * c, axis=-1), 0.0, ra)[..., None])
-    return jnp.maximum(l_dist, m * _sign(c[1] * q[..., 0] - c[0] * q[..., 1]))
+    along = jnp.sum(q * c, axis=-1)
+    side = c[1] * q[..., 0] - c[0] * q[..., 1]
+    d_side = _with_face_slope(m * _sign(side), side, (along >= 0.0) & (along <= ra))
+    return jnp.maximum(l_dist, d_side)
 
 
 def cut_sphere(p, r, h):
@@ -544,7 +549,11 @@ def pyramid(p, h):
     # The trailing sign is what gives the solid a negative interior; the previous
     # port dropped it (and left the result clamped to >= 0), so the field was
     # single-signed and not a valid SDF.
-    return jnp.minimum(d_slant, _length(base)) * _sign(jnp.maximum(qz, -py))
+    d_base = _length(base)
+    d = jnp.minimum(d_slant, d_base) * _sign(jnp.maximum(qz, -py))
+    on_slant = (d_slant < d_base) & (d2 <= 0.0)
+    on_base = (d_base < d_slant) & (base[..., 0] <= 0.0) & (base[..., 2] <= 0.0)
+    return _with_face_slope(d, jnp.where(on_slant, qz / jnp.sqrt(m2), -py), on_slant | on_base)
 
 
 # ===========================================================================
@@ -826,7 +835,7 @@ def box_2d(p, b):
     b = jnp.asarray(b)
     _check_axis_vector("box_2d.b", b, p)
     q = jnp.abs(p) - b
-    return _length(jnp.maximum(q, 0.0)) + jnp.minimum(jnp.max(q, axis=-1), 0.0)
+    return _corner_distance(q)
 
 
 def rounded_box_2d(p, b, r):
@@ -834,7 +843,7 @@ def rounded_box_2d(p, b, r):
     b = jnp.asarray(b)
     _check_axis_vector("rounded_box_2d.b", b, p)
     q = jnp.abs(p) - b + r
-    return _length(jnp.maximum(q, 0.0)) + jnp.minimum(jnp.max(q, axis=-1), 0.0) - r
+    return _corner_distance(q) - r
 
 
 def segment_2d(p, a, b):
@@ -853,19 +862,7 @@ def segment_2d(p, a, b):
 
 def trapezoid_2d(p, r1, r2, he):
     """2-D trapezoid: r1 = bottom half-width, r2 = top half-width, he = half-height."""
-    k1 = jnp.array([r2, he])
-    k2 = jnp.array([r2 - r1, 2.0 * he])
-    q = jnp.stack([jnp.abs(p[..., 0]), p[..., 1]], axis=-1)
-    ca = jnp.stack(
-        [
-            q[..., 0] - jnp.minimum(q[..., 0], jnp.where(q[..., 1] < 0.0, r1, r2)),
-            jnp.abs(q[..., 1]) - he,
-        ],
-        axis=-1,
-    )
-    cb = q - k1 + k2 * _clamp(jnp.sum((k1 - q) * k2, axis=-1) / _dot2(k2), 0.0, 1.0)[..., None]
-    s = jnp.where((cb[..., 0] < 0.0) & (ca[..., 1] < 0.0), -1.0, 1.0)
-    return s * _sqrt_safe(jnp.minimum(_dot2(ca), _dot2(cb)))
+    return _tapered_distance(jnp.stack([jnp.abs(p[..., 0]), p[..., 1]], axis=-1), he, r1, r2)
 
 
 def uneven_capsule_2d(p, r1, r2, h):
@@ -919,30 +916,7 @@ def polygon_2d(p, vertices):
     v = jnp.asarray(vertices)  # (N, 2)
     if v.ndim != 2 or v.shape[-1] != 2 or v.shape[0] < 3:
         raise ValueError(f"polygon needs an (N, 2) array with N >= 3, got shape {v.shape}")
-    v_prev = jnp.roll(v, 1, axis=0)  # (N, 2)
-    e = v_prev - v  # (N, 2) edge vectors v_prev - v
-    ee = jnp.sum(e * e, axis=-1)  # (N,)
-    ee = jnp.where(ee > 1e-12, ee, 1.0)  # guard zero-length edges
-
-    p_exp = p[..., jnp.newaxis, :]  # (..., 1, 2)
-    w = p_exp - v  # (..., N, 2)
-    t = _clamp(jnp.sum(w * e, axis=-1) / ee, 0.0, 1.0)
-    b = w - t[..., jnp.newaxis] * e  # foot-of-perpendicular offset
-    dist_sq = jnp.sum(b * b, axis=-1)  # (..., N)
-    d = jnp.min(dist_sq, axis=-1)  # (...)
-
-    # Winding-parity sign (Quilez): one bit-flip per edge crossed by the +x ray.
-    v_y = v[..., 1]
-    v_prev_y = v_prev[..., 1]
-    p_y = p[..., 1:2]  # (..., 1)
-    c1 = p_y >= v_y
-    c2 = p_y < v_prev_y
-    c3 = (e[..., 0] * w[..., 1]) > (e[..., 1] * w[..., 0])
-    flip = (c1 & c2 & c3) | (~c1 & ~c2 & ~c3)
-    inside = (jnp.sum(flip.astype(jnp.int32), axis=-1) % 2) == 1
-    sign = jnp.where(inside, -1.0, 1.0)
-
-    return sign * _sqrt_safe(d)
+    return _poly_sdf_batched(p, v)
 
 
 # ---------------------------------------------------------------------------

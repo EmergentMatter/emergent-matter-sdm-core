@@ -3,7 +3,9 @@
 ``_length``, ``_sqrt_safe`` and ``_azimuth`` each carry a hand-written Jacobian
  Vector Product (JVP) definition via ``custom_jvp`` so that gradients through,
  respectively, ``sqrt(sum(x**2))``, ``sqrt(x)`` and ``atan2(y, x)`` are
- well-defined where the argument is zero or on the Z axis.
+ well-defined where the argument is zero or on the Z axis. ``_corner_distance``
+ and ``_with_face_slope`` carry one so that a distance has its full slope on its
+ own surface.
  This module is the single home for those definitions: duplicating them elsewhere
  would create distinct JVP rules and silently break gradients.
 """
@@ -86,6 +88,46 @@ def _azimuth_jvp(primals, tangents):
 
 def _dot2(v):
     return jnp.sum(v * v, axis=-1)
+
+
+@jax.custom_jvp
+def _corner_distance(w):
+    """Distance to the solid where every component of ``w`` is negative.
+
+    ``w`` holds one signed distance per face, for faces at right angles. The result
+    is the largest of them inside, and the hypotenuse of the positive ones outside.
+    On a face both terms sit exactly at their kink, where autodiff takes half of one
+    and none of the other. The derivative here is the inside one up to and including
+    the face.
+    """
+    return jnp.minimum(jnp.max(w, axis=-1), 0.0) + _length(jnp.maximum(w, 0.0))
+
+
+@_corner_distance.defjvp
+def _corner_distance_jvp(primals, tangents):
+    inside, inside_dot = jax.jvp(lambda w: jnp.max(w, axis=-1), primals, tangents)
+    _, outside_dot = jax.jvp(lambda w: _length(jnp.maximum(w, 0.0)), primals, tangents)
+    return _corner_distance(*primals), jnp.where(inside > 0.0, outside_dot, inside_dot)
+
+
+@jax.custom_jvp
+def _with_face_slope(d, face, on_face):
+    """``d``, differentiated as ``face`` wherever ``on_face`` holds.
+
+    For a distance built as ``sign * sqrt(squared distance)``, which has slope 0
+    on its own surface (see ``_sqrt_safe``) and a direction made of rounding error
+    next to it. ``face`` is the signed distance to the plane of one face. It must
+    equal ``d`` up to rounding wherever ``on_face`` holds, which is where the
+    nearest point of the surface lies in that face.
+    """
+    return d
+
+
+@_with_face_slope.defjvp
+def _with_face_slope_jvp(primals, tangents):
+    d, face, on_face = primals
+    d_dot, face_dot, _ = tangents
+    return _with_face_slope(d, face, on_face), jnp.where(on_face, face_dot, d_dot)
 
 
 def _unit(v):
