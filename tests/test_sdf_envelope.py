@@ -72,9 +72,15 @@ def test_subtract_keeps_only_the_minuend(op):
     assert _env(sdf_op(op, [box, hole], **kwargs)) == box
 
 
-def test_onion_is_dropped_so_a_shell_measures_against_its_solid():
+def test_a_shell_is_filled_out_to_the_outer_side_of_its_wall():
+    """The wall reaches its thickness to both sides of the surface. A hole in what it
+    was made from is filled as well."""
     ball = sdf_primitive("sphere", r=5.0)
-    assert _env(sdf_modifier("onion", ball, thickness=0.5)) == ball
+    bored = sdf_op("subtract", [ball, sdf_primitive("capped_cylinder", r=1.0, h=6.0)])
+    filled = sdf_modifier("round", ball, r=make_param_ref("t"))
+    for solid in (ball, bored):
+        shell = sdf_modifier("onion", solid, thickness=make_param_ref("t"))
+        assert _env(shell, t=Param("t", 0.5)) == filled
 
 
 def test_nested_subtractions_all_count_as_porosity():

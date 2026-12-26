@@ -216,7 +216,7 @@ def op_round(d, r):
 
 
 def op_onion(d, thickness):
-    """Shell / onion skin."""
+    """Shell of the surface ``d = 0``: ``thickness`` to each side of it, so twice that across."""
     return jnp.abs(d) - thickness
 
 

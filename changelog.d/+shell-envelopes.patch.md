@@ -1,0 +1,1 @@
+The metrics of a shell now count the half of its wall that lies outside the shape it was made from. `volume`, `mass` and `surface_area` left it out, `relative_density` now measures the wall against the shell with its hollow filled, and the check for a grid too coarse for the part takes the wall at its full thickness, which is twice the parameter.

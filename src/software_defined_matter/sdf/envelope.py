@@ -12,10 +12,10 @@ box) and :mod:`software_defined_matter.sdf.lipschitz` (which returns a rate).
 
 The rules
 ---------
-Two node kinds *remove* material, and the walk drops them::
+Two node kinds *remove* material, and the walk fills it back in::
 
-    subtract(A, B)   ->  envelope(A)      the removed branch is porosity
-    onion(A, t)      ->  envelope(A)      a shell is measured against its solid
+    subtract(A, B)   ->  envelope(A)             the removed branch is porosity
+    onion(A, t)      ->  round(envelope(A), t)   the wall lies on both sides of A's surface
 
 Two node kinds have no outer surface at all, because their pores run straight
 through, and the walk replaces them with the box they were designed to fill::
@@ -85,7 +85,7 @@ _SUBTRACT_OPS = wire.SUBTRACT_OPS
 #: needs a mention here if it turns out to remove material instead.
 _COMBINING_OPS = frozenset(wire.OPS) - _SUBTRACT_OPS
 
-#: Modifiers that hollow the child out. Dropped, like ``subtract``.
+#: Modifiers that hollow the child out. Filled back in, like ``subtract``.
 _HOLLOWING_MODIFIERS = wire.HOLLOWING_MODIFIERS
 
 #: Transforms that tile a child through a finite domain. Replaced by that
@@ -139,9 +139,10 @@ def _node_envelope(node: Any, part: Part) -> SDFTree:
 
     if node_type == "modifier":
         if node.get("modifier") in _HOLLOWING_MODIFIERS:
-            # A shell's envelope is the solid it was hollowed out of, so the
-            # modifier is dropped and only its child survives.
-            return _node_envelope(node["child"], part)
+            # Half of the wall lies outside the child, so the filled shell is where
+            # the child reads at most the wall's thickness, as under a ``round``.
+            filled = _wrap_child(node, part)
+            return filled | {"modifier": "round", "params": {"r": node["params"]["thickness"]}}
         return _wrap_child(node, part)
 
     if node_type in _PASSTHROUGH_TYPES:

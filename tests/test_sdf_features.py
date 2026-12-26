@@ -45,8 +45,9 @@ def test_tpms_reports_its_wall_thickness():
 
 
 def test_onion_reports_its_wall():
+    # `thickness` lies to each side of the sphere, so the full wall is twice it.
     tree = sdf_modifier("onion", sdf_primitive("sphere", r=5.0), thickness=0.4)
-    assert _size(tree) == pytest.approx(0.4)
+    assert _size(tree) == pytest.approx(0.8)
 
 
 def test_box_reports_its_shortest_full_side():
