@@ -98,6 +98,8 @@ from typing import TYPE_CHECKING, Any
 import jax
 import jax.numpy as jnp
 
+from software_defined_matter.sdf._helpers import _length
+
 if TYPE_CHECKING:
     from software_defined_matter.model import Part, SDFTree
 
@@ -455,7 +457,9 @@ def _metric_surface_area(
         return sdf(p[None, :])[0]
 
     d, grads = jax.vmap(jax.value_and_grad(sdf_scalar))(points)
-    grad_norm = jnp.linalg.norm(grads, axis=-1)
+    # ``_length``, because the field is level in the core of a stretched solid, and
+    # ``jnp.linalg.norm`` has no slope there.
+    grad_norm = _length(grads)
 
     # A smooth delta, NOT the derivative of fraction_filled. The one-cell
     # rectangle that derivative gives holds an integer number of samples, and

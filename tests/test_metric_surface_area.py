@@ -19,6 +19,7 @@ from software_defined_matter import (
     Param,
     Part,
     make_param_ref,
+    sdf_modifier,
     sdf_op,
     sdf_primitive,
     sdf_transform,
@@ -83,6 +84,13 @@ def test_area_and_slope_are_right_at_default_settings(shape, size):
     area, slope = _area_and_slope(tree, size)
     assert area == pytest.approx(factor * size**2, rel=AREA_TOL)
     assert slope == pytest.approx(2.0 * factor * size, rel=AREA_TOL)
+
+
+def test_a_stretched_box_has_the_slope_of_a_plain_one():
+    """The field is level in the stretched core, where the length of its gradient has none."""
+    stretched = sdf_modifier("elongate", sdf_primitive("box", b=[1.1, 0.8, 0.6]), h=[S, 0.3, 0.4])
+    plain = sdf_primitive("box", b=[expr_binop("+", 1.1, expr_param("s")), 1.1, 1.0])
+    assert _area_and_slope(stretched, 0.6) == pytest.approx(_area_and_slope(plain, 0.6), rel=1e-3)
 
 
 def test_a_box_drawn_tight_around_the_part_does_not_cut_the_area():
