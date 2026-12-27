@@ -444,7 +444,7 @@ def _metric_surface_area(
     caller's, but its band overlaps the box. Each sample therefore counts for the
     surface point nearest to it, and only when that point is inside the box.
     """
-    from software_defined_matter.sdf.bbox import pad_bbox, stored_bbox
+    from software_defined_matter.sdf.bbox import pad_bbox, stored_bbox_status
 
     d_h = float(cell_size) if cell_size is not None else _cell_size(bbox, grid_resolution)
     d_delta_cells = float(args.get("delta_cells", SURFACE_DELTA_CELLS))
@@ -465,8 +465,9 @@ def _metric_surface_area(
     # rectangle that derivative gives holds an integer number of samples, and
     # on a cube whose faces land midway between samples that integer is zero.
     weight = grad_norm * _soft_delta(d, d_delta_cells * d_h)
-    own_box = stored_bbox(part)
-    if own_box is not None:
+    # A box that was inferred for the part holds it. Only an author's box can crop it.
+    if stored_bbox_status(part) in ("authored", "unlabelled"):
+        own_box = part.metadata["bbox"]
         # One Newton step along the gradient lands on the nearest surface point.
         sq_norm = grad_norm**2
         step = d / jnp.where(sq_norm > 0.0, sq_norm, 1.0)

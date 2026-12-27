@@ -100,6 +100,18 @@ def test_a_box_drawn_tight_around_the_part_does_not_cut_the_area():
     assert slope == pytest.approx(96.0, rel=AREA_TOL)
 
 
+def test_the_box_that_core_infers_and_stores_takes_no_area_away():
+    tree = sdf_primitive(
+        "serpentine", amplitude=5.0, wavelength=8.0, beam_width=1.5, beam_height=3.0, n_periods=3
+    )
+    part = _part(tree, 1.0)
+    x = jnp.asarray([1.0], dtype=jnp.float32)
+    area = float(compile_expr(expr_metric("surface_area"), part)(x))
+    part.infer_bbox_from_sdf()
+    stored = float(compile_expr(expr_metric("surface_area"), part)(x))
+    assert stored == pytest.approx(area, rel=1e-3)
+
+
 def test_the_area_holds_when_the_grid_cap_sets_the_cell_size():
     area, slope = _area_and_slope(CUBE, 2.0, metric_voxel_size=0.001, metric_grid_cap=64)
     assert area == pytest.approx(96.0, rel=AREA_TOL)
