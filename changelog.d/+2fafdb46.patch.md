@@ -1,0 +1,1 @@
+A metric given its own `grid_resolution`, such as `expr_metric("volume", grid_resolution=128)`, now returns the same number as that setting in the part's metadata. It used to scale the result by the wrong cell size. A per-axis list is refused.
