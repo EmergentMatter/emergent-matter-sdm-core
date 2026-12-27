@@ -275,3 +275,24 @@ def test_a_sweep_cap_has_its_outward_slope_where_rounding_puts_a_point_past_it()
 
     slopes = jax.vmap(jax.grad(field))(p)
     np.testing.assert_allclose(slopes, np.tile(outward, (200, 1)), atol=1e-3)
+
+
+def test_a_loft_keeps_its_slopes_under_jit_right_on_its_faces():
+    """Rounding decides there whether a point is outside, and may do so twice."""
+
+    def field(p, s):
+        profiles = [
+            lambda u, b=b: sdf_shapes.box_2d(u, jnp.stack([b[0] * s[0], b[1] * s[1]]))
+            for b in ((0.6, 0.9), (1.5, 1.4))
+        ]
+        return sdf_ops.loft(profiles, jnp.asarray([-1.0, 1.0]), p[None])[0]
+
+    slope = jax.vmap(jax.grad(field, (0, 1)), (0, None))
+    s, corner = jnp.ones(2, jnp.float32), np.array([2.0, 1.8, 1.3])
+    p = jnp.asarray(np.random.default_rng(0).uniform(-corner, corner, (2000, 3)), jnp.float32)
+    d, g = jax.vmap(field, (0, None))(p, s), slope(p, s)[0]
+    p = p - (d / jnp.maximum(jnp.sum(g**2, axis=1), 1e-6))[:, None] * g
+    with jax.disable_jit():
+        expected = slope(p, s)
+    for got, want in zip(jax.jit(slope)(p, s), expected, strict=True):
+        np.testing.assert_allclose(got, want, atol=1e-3)

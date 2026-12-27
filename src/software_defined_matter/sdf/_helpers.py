@@ -115,8 +115,10 @@ def _corner_distance_jvp(primals, tangents):
         tie = 0.5 * (a_dot + b_dot)
         inside_dot = jnp.where(a > b, a_dot, jnp.where(a < b, b_dot, tie))
         inside = jnp.maximum(a, b)
-    _, outside_dot = jax.jvp(lambda w: _length(jnp.maximum(w, 0.0)), primals, tangents)
-    return _corner_distance(*primals), jnp.where(inside > 0.0, outside_dot, inside_dot)
+    outside, outside_dot = jax.jvp(lambda w: _length(jnp.maximum(w, 0.0)), primals, tangents)
+    # Ask the outside distance itself. Compiled code can round `inside` differently, and
+    # where that alone is above 0 the outside slope is 0.
+    return _corner_distance(*primals), jnp.where(outside > 0.0, outside_dot, inside_dot)
 
 
 @jax.custom_jvp
