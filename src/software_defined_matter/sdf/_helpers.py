@@ -105,7 +105,16 @@ def _corner_distance(w):
 
 @_corner_distance.defjvp
 def _corner_distance_jvp(primals, tangents):
-    inside, inside_dot = jax.jvp(lambda w: jnp.max(w, axis=-1), primals, tangents)
+    # The largest, two at a time: comparing the two with each other keeps the slope
+    # under jit, where jnp.max over an axis can drop it (jax-ml/jax#41706). At a tie:
+    # the mean of the two.
+    (w,), (w_dot,) = primals, tangents
+    inside, inside_dot = w[..., 0], w_dot[..., 0]
+    for i in range(1, w.shape[-1]):
+        a, b, a_dot, b_dot = inside, w[..., i], inside_dot, w_dot[..., i]
+        tie = 0.5 * (a_dot + b_dot)
+        inside_dot = jnp.where(a > b, a_dot, jnp.where(a < b, b_dot, tie))
+        inside = jnp.maximum(a, b)
     _, outside_dot = jax.jvp(lambda w: _length(jnp.maximum(w, 0.0)), primals, tangents)
     return _corner_distance(*primals), jnp.where(inside > 0.0, outside_dot, inside_dot)
 

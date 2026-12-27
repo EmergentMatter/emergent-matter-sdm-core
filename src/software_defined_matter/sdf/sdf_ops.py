@@ -751,7 +751,7 @@ def sweep(profile2d_fn, path_pts, p, closed=False, frame="rmf", normal0=None):
             # finite face avoids inserting a zero sheet into an overlapping leg.
             hidden = jnp.maximum((_length(perp[..., i, :]) - nearest) * 0.5, 0.0)
             cap_distance = jnp.maximum(cap_distance, hidden)
-            on_cap = (d_profile < 0.0) & (outward * axial <= 0.0) & (hidden <= 0.0)
+            on_cap = (d_profile < 0.0) & (hidden <= 0.0)
             d = jnp.maximum(d, _with_face_slope(-cap_distance, outward * axial, on_cap))
     return d
 

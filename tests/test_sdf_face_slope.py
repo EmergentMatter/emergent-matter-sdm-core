@@ -249,3 +249,29 @@ def test_a_curved_outline_has_a_slope_at_its_own_control_points():
     slopes = jax.vmap(jax.grad(lambda p: sdf_shapes.bezier_2d(p[None], points)[0]))(anchors)
     # The outline is close to a circle about the origin, so out is along the anchor.
     np.testing.assert_allclose(slopes, anchors / 2.0, atol=0.06)
+
+
+def test_a_loft_keeps_its_slopes_under_jit():
+    sections = [jnp.asarray(b) for b in ([20.0, 12.0], [15.0, 12.0], [18.0, 12.0])]
+    profiles = [lambda u, b=b: sdf_shapes.box_2d(u, b) for b in sections]
+    stations = jnp.asarray([-30.0, 5.0, 30.0])
+    slope = jax.vmap(jax.grad(lambda p: sdf_ops.loft(profiles, stations, p[None])[0]))
+    corner = np.array([14.0, 11.0, 29.0])
+    p = jnp.asarray(np.random.default_rng(0).uniform(-corner, corner, (1000, 3)), jnp.float32)
+    with jax.disable_jit():
+        expected = slope(p)
+    np.testing.assert_allclose(jax.jit(slope)(p), expected, atol=1e-4)
+
+
+def test_a_sweep_cap_has_its_outward_slope_where_rounding_puts_a_point_past_it():
+    end = np.array([1.0, 2.0, 3.0])
+    outward = end / np.linalg.norm(end)
+    across = np.random.default_rng(0).uniform(-0.3, 0.3, (200, 3))
+    p = jnp.asarray(end + across - (across @ outward)[:, None] * outward, jnp.float32)
+    path = jnp.asarray(np.stack([0.0 * end, end]), jnp.float32)
+
+    def field(p):
+        return sdf_ops.sweep(lambda u: sdf_shapes.circle_2d(u, 1.0), path, p[None])[0]
+
+    slopes = jax.vmap(jax.grad(field))(p)
+    np.testing.assert_allclose(slopes, np.tile(outward, (200, 1)), atol=1e-3)
