@@ -12,8 +12,6 @@ import os
 import numpy as np
 import pytest
 
-from software_defined_matter.dsl.expr import expr_param, expr_unop
-
 os.environ.setdefault("PYVISTA_OFF_SCREEN", "true")
 
 pv = pytest.importorskip("pyvista")
@@ -26,12 +24,19 @@ from software_defined_matter import (  # noqa: E402
     MaterialRegion,
     Param,
     Part,
+    make_param_ref,
     sdf_2d_to_3d,
     sdf_primitive,
+    sdf_transform,
 )
 from software_defined_matter.grid_sampling import chunk_for_tree  # noqa: E402
 from software_defined_matter.grid_sampling.grid import DEFAULT_CHUNK_SIZE  # noqa: E402
 from software_defined_matter.preview import preview_part  # noqa: E402
+
+# Analytic inference refuses a mirror plane that a param places.
+_UNRESOLVABLE = sdf_transform(
+    "mirror", sdf_primitive("sphere", r=2.0), n=[1.0, 0.0, 0.0], o=[make_param_ref("x"), 0, 0]
+)
 
 
 def test_preview_smoke_single_material():
@@ -48,23 +53,19 @@ def test_preview_smoke_single_material():
 
 
 def test_preview_skips_unresolvable_material_but_shows_rest():
-    """Sphere resolves via values-mode inference; param-dependent rotation
+    """Sphere resolves via values-mode inference; a mirror plane that a param places
     is analytically unsupported -> skipped with a warning, sphere still shown.
     """
     part = Part(
         name="mix",
-        params={"theta": Param("theta", 0.5, free=False, unit="rad")},
+        params={"x": Param("x", 0.5, free=False, unit="mm")},
         materials=[
             MaterialRegion(material_id=1, name="Steel", sdf_tree=sdf_primitive("sphere", r=3.0)),
-            MaterialRegion(
-                material_id=2,
-                name="Lattice",
-                sdf_tree=sdf_primitive("sphere", r=expr_unop("exp", expr_param("theta"))),
-            ),
+            MaterialRegion(material_id=2, name="Lattice", sdf_tree=_UNRESOLVABLE),
         ],
     )
     plotter = preview_part(part, resolution=40)
-    assert len(plotter.meshes) == 1  # rotated sphere skipped, sphere kept
+    assert len(plotter.meshes) == 1  # mirrored sphere skipped, sphere kept
     plotter.close()
 
 
@@ -115,14 +116,8 @@ def test_preview_sizes_the_slice_from_the_tree(monkeypatch):
 def test_preview_all_skipped_raises():
     part = Part(
         name="r",
-        params={"theta": Param("theta", 0.5, free=False, unit="rad")},
-        materials=[
-            MaterialRegion(
-                material_id=1,
-                name="M",
-                sdf_tree=sdf_primitive("sphere", r=expr_unop("exp", expr_param("theta"))),
-            )
-        ],
+        params={"x": Param("x", 0.5, free=False, unit="mm")},
+        materials=[MaterialRegion(material_id=1, name="M", sdf_tree=_UNRESOLVABLE)],
     )
     with pytest.raises(ValueError, match="[Ee]very material"):
         preview_part(part)

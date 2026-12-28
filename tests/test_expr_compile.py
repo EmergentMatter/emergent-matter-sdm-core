@@ -14,6 +14,7 @@ from software_defined_matter import (
     Part,
     make_param_ref,
     sdf_primitive,
+    sdf_transform,
 )
 from software_defined_matter.dsl.expr import (
     compile_expr,
@@ -22,7 +23,6 @@ from software_defined_matter.dsl.expr import (
     expr_metric,
     expr_num,
     expr_param,
-    expr_unop,
 )
 from software_defined_matter.dsl.resolve import make_binding
 
@@ -134,24 +134,20 @@ def _gyroid_clipped_part(with_bbox=False):
 
 
 def _raw_unbounded_part():
-    """Analytically-unbounded geometry: a `rotate_z` whose angle is a
-    parameter reference. The bbox inferrer's ``_require_constant`` rejects
-    ``$ref`` angles, so this exercises the fail-loud path for metric
+    """Geometry without an analytic box: a mirror whose plane a param places. The
+    bbox inferrer refuses it, so this exercises the fail-loud path for metric
     sampling on a part whose sampling domain cannot be inferred.
     """
+    mirrored = sdf_transform(
+        "mirror", sdf_primitive("sphere", r=2.0), n=[1.0, 0.0, 0.0], o=[make_param_ref("x"), 0, 0]
+    )
     return Part(
-        name="param_rotated",
+        name="param_mirrored",
         params={
             "r": Param("r", 10.0, free=True, bounds=(1.0, 11.0), unit="mm"),
-            "theta": Param("theta", 0.5, free=False, unit="rad"),
+            "x": Param("x", 0.5, free=False, unit="mm"),
         },
-        materials=[
-            MaterialRegion(
-                material_id=1,
-                name="X",
-                sdf_tree=sdf_primitive("sphere", r=expr_unop("exp", expr_param("theta"))),
-            )
-        ],
+        materials=[MaterialRegion(material_id=1, name="X", sdf_tree=mirrored)],
         metadata={"grid_resolution": 16},
     )
 

@@ -278,8 +278,8 @@ def _current_intervals(part: Part) -> dict[str, Interval]:
     """Each parameter at its value now, as an interval of no width.
 
     A relation is worked out from its inputs, because the value stored for it can
-    be older than they are. Plain arithmetic takes 0.2 ms for fifty relations, and
-    the evaluator 5 ms, so it is asked only for an operator that intervals lack.
+    be older than they are. The evaluator takes over a hundred times as long as plain
+    arithmetic, so it is asked only where that has no value, as in ``min(1 / 0, 5)``.
     """
     now: dict[str, Interval] = {}
     for name, param in part.params.items():
@@ -1176,6 +1176,22 @@ def _interval_unop(op: str, child: Interval) -> Interval:
         if lo < 0.0:
             raise UnsupportedExprError("sqrt over interval crossing negatives is unsupported")
         return (math.sqrt(lo), math.sqrt(hi))
+    if op in ("exp", "log"):  # Each grows wherever it is defined.
+        f = math.exp if op == "exp" else math.log
+        try:
+            return (f(lo), f(hi))
+        except (OverflowError, ValueError) as exc:
+            raise UnsupportedExprError(f"{op} over [{lo}, {hi}] is unsupported") from exc
+    if op in ("sin", "cos"):
+        if not hi - lo < 2.0 * math.pi:
+            return (-1.0, 1.0)
+        f, peak = (math.sin, 0.5 * math.pi) if op == "sin" else (math.cos, 0.0)
+        ends = [f(lo), f(hi)]
+        if _phase_in_interval(peak, lo, hi):
+            ends.append(1.0)
+        if _phase_in_interval(peak + math.pi, lo, hi):
+            ends.append(-1.0)
+        return (min(ends), max(ends))
     raise UnsupportedExprError(f"Unsupported unary op {op!r} in interval inference")
 
 
@@ -1199,16 +1215,29 @@ def _interval_binop(op: str, lhs: Interval, rhs: Interval) -> Interval:
     if op == "max":
         return (max(a0, b0), max(a1, b1))
     if op == "pow":
-        if b0 != b1:
-            raise UnsupportedExprError("pow with non-constant exponent is unsupported")
-        p = b0
-        if float(p).is_integer():
-            vals = (a0**p, a1**p)
-            if int(p) % 2 == 0 and a0 <= 0.0 <= a1:
-                return (0.0, max(vals))
-            return (min(vals), max(vals))
-        raise UnsupportedExprError("pow with non-integer exponent is unsupported")
+        try:
+            return _interval_power(lhs, rhs)
+        except OverflowError as exc:
+            raise UnsupportedExprError(f"pow over {lhs} and {rhs} is unsupported") from exc
     raise UnsupportedExprError(f"Unsupported binary op {op!r} in interval inference")
+
+
+def _interval_power(base: Interval, exponent: Interval) -> Interval:
+    lo, hi = base
+    a, b = exponent
+    if a == b and float(a).is_integer():
+        if a < 0 and lo <= 0 <= hi:
+            raise UnsupportedExprError("Negative power over an interval spanning zero")
+        if a == 0:
+            return (1.0, 1.0)
+        values = [lo**a, hi**a]
+        if a > 0 and int(a) % 2 == 0 and lo <= 0 <= hi:
+            values.append(0.0)
+    elif lo < 0 or (lo == 0 and a <= 0):
+        raise UnsupportedExprError("Power requires a nonnegative base and a defined exponent range")
+    else:
+        values = [x**y for x in base for y in exponent]
+    return (min(values), max(values))
 
 
 def _require_constant(value: Any) -> Any:

@@ -3,6 +3,7 @@ from __future__ import annotations
 import math
 
 import jax.numpy as jnp
+import numpy as np
 import pytest
 
 from software_defined_matter import (
@@ -19,9 +20,18 @@ from software_defined_matter import (
     sdf_primitive,
     sdf_transform,
 )
+from software_defined_matter.dsl import expr as dsl_expr
+from software_defined_matter.dsl.expr import (
+    expr_binop,
+    expr_num,
+    expr_param,
+    expr_reduce,
+    expr_unop,
+)
 from software_defined_matter.sdf import bbox as bbox_rules
 from software_defined_matter.sdf.bbox import (
     UnboundedParamError,
+    UnsupportedExprError,
     UnsupportedSDFNodeError,
     infer_sdf_bbox,
     pad_bbox,
@@ -67,12 +77,87 @@ def test_a_relation_that_reads_another_one_gets_its_value_first():
     assert infer_sdf_bbox(BALL, part, mode="values")[1] == (7.0, 7.0, 7.0)
 
 
-def test_only_an_operator_that_intervals_lack_takes_the_slow_evaluator(monkeypatch):
-    exponential = {"type": "unop", "op": "exp", "child": make_param_ref("a")}
-    _, hi = infer_sdf_bbox(BALL, _ball_of(exponential), mode="values")
-    assert hi == pytest.approx((math.exp(3.0),) * 3, rel=1e-6)  # float32
+def _ball_at(x):
+    """A unit ball whose centre lies at ``x`` along the first axis."""
+    return sdf_transform("translate", sdf_primitive("sphere", r=1.0), t=[x, 0.0, 0.0])
+
+
+A = expr_param("a")
+RELATIONS = {
+    **{op: expr_unop(op, A) for op in dsl_expr._UNARY},
+    **{op: expr_binop(op, A, expr_num(1.5)) for op in dsl_expr._BINARY},
+    **{f"{op} of several": expr_reduce(op, [A, expr_num(1.5)]) for op in dsl_expr._REDUCE},
+}
+
+
+@pytest.mark.parametrize("relation", RELATIONS.values(), ids=RELATIONS)
+def test_no_operator_of_a_relation_takes_the_slow_evaluator(relation, monkeypatch):
+    """Every box works out all relations of its part. With the evaluator the
+    shader of 200 balls on a ring took two and a half minutes."""
+    tree = _ball_at(make_param_ref("r"))
+    part = _part_with_tree(tree, {"a": Param("a", 3.0), "r": Param("r", 0.0, expr=relation)})
+    part.refresh_derived()
     monkeypatch.setattr(bbox_rules, "_evaluated", None)
-    assert infer_sdf_bbox(BALL, _ball_of(DOUBLE), mode="values")[1] == (6.0, 6.0, 6.0)
+    _, hi = infer_sdf_bbox(tree, part, mode="values")
+    assert hi[0] - 1.0 == pytest.approx(part.params["r"].numeric_value(), rel=1e-5)  # float32
+
+
+def test_a_relation_without_a_value_on_the_way_takes_the_evaluator():
+    """At a = 3 the quotient is infinite, and the smaller of it and 5 is 5."""
+    quotient = expr_binop("/", expr_num(1.0), expr_binop("-", A, expr_num(3.0)))
+    part = _ball_of(expr_binop("min", quotient, expr_num(5.0)))
+    assert infer_sdf_bbox(BALL, part, mode="values")[1] == (5.0, 5.0, 5.0)
+
+
+@pytest.mark.parametrize(
+    ("bounds", "place", "values"),
+    [
+        ((-1.0, 2.0), expr_unop("exp", A), np.exp),
+        ((0.5, 3.0), expr_unop("log", A), np.log),
+        ((1.0, 2.5), expr_unop("sin", A), np.sin),
+        ((2.0, 4.0), expr_unop("cos", A), np.cos),
+        ((-5.0, 5.0), expr_unop("cos", A), np.cos),
+        ((-2.0, 1.0), expr_binop("pow", A, expr_num(2.0)), lambda a: a**2),
+        ((0.5, 4.0), expr_binop("pow", A, expr_num(-1.5)), lambda a: a**-1.5),
+        ((1.0, 2.0), expr_binop("pow", expr_num(3.0), A), lambda a: 3.0**a),
+    ],
+    ids=["exp", "log", "sin", "cos", "cos-past-a-turn"]
+    + ["even-power-across-zero", "fractional-power", "variable-power"],
+)
+def test_a_box_holds_every_value_that_an_operator_takes_and_no_more(bounds, place, values):
+    tree = _ball_at(place)
+    part = _part_with_tree(tree, {"a": Param("a", bounds[0], free=True, bounds=bounds)})
+    lo, hi = infer_sdf_bbox(tree, part)
+    taken = values(np.linspace(*bounds, 2001))
+    assert (lo[0], hi[0]) == pytest.approx((taken.min() - 1.0, taken.max() + 1.0), abs=1e-5)
+
+
+@pytest.mark.parametrize("op", ["sin", "cos"])
+def test_an_angle_without_end_goes_through_a_whole_turn(op):
+    tree = _ball_at(expr_unop(op, A))
+    without_end = Param("a", 0.0, free=True, bounds=(-math.inf, math.inf))
+    lo, hi = infer_sdf_bbox(tree, _part_with_tree(tree, {"a": without_end}))
+    assert (lo[0], hi[0]) == (-2.0, 2.0)
+
+
+@pytest.mark.parametrize(
+    ("bounds", "place"),
+    [
+        ((-1.0, 1.0), expr_binop("pow", A, expr_num(-1.0))),
+        ((0.0, 1.0), expr_binop("pow", A, expr_num(-1.0))),
+        ((-1.0, 1.0), expr_binop("pow", A, expr_num(0.5))),
+        ((0.0, 1.0), expr_unop("log", A)),
+        ((0.0, 1000.0), expr_unop("exp", A)),
+        ((0.5, 1000.0), expr_binop("pow", A, expr_num(200.0))),
+    ],
+    ids=["negative-power-across-zero", "negative-power-down-to-zero", "root-below-zero"]
+    + ["log-down-to-zero", "exp-overflows", "power-overflows"],
+)
+def test_a_size_without_a_finite_range_has_no_box(bounds, place):
+    tree = _ball_at(place)
+    part = _part_with_tree(tree, {"a": Param("a", 0.5, free=True, bounds=bounds)})
+    with pytest.raises(UnsupportedExprError):
+        infer_sdf_bbox(tree, part)
 
 
 def test_a_relation_to_a_param_that_is_not_there_stops_only_the_shape_that_reads_it():

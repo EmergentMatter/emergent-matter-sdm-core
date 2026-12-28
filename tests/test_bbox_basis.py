@@ -10,7 +10,6 @@ as stored.
 
 from __future__ import annotations
 
-import math
 from collections.abc import Callable
 
 import numpy as np
@@ -28,7 +27,6 @@ from software_defined_matter import (
 )
 from software_defined_matter.bbox import tighten_part_bbox
 from software_defined_matter.dsl.expr import _resolve_bbox as metric_domain
-from software_defined_matter.dsl.expr import expr_param, expr_unop
 from software_defined_matter.glsl import emit_glsl
 from software_defined_matter.grid_sampling import material_bbox, resolve_bbox
 from software_defined_matter.motion_bounds import infer_motion_bounds
@@ -259,14 +257,14 @@ def test_tightening_inside_an_authored_crop_keeps_it_authored():
 
 
 def test_tightening_inside_bbox_half_size_leaves_the_result_unlabelled():
-    # exp() has no interval rule, so analytic inference refuses this radius of 2.
-    radius = expr_unop("exp", expr_param("t"))
+    # Analytic inference refuses a mirror whose plane a param places. At x = 0 the
+    # plane halves the ball, so the mirror maps it onto itself.
+    ball = sdf_primitive("sphere", r=2.0)
+    mirrored = sdf_transform("mirror", ball, n=[1.0, 0.0, 0.0], o=[make_param_ref("x"), 0, 0])
     part = Part(
         name="ball",
-        params={"t": Param("t", value=math.log(2.0), unit="ratio")},
-        materials=[
-            MaterialRegion(material_id=1, name="m", sdf_tree=sdf_primitive("sphere", r=radius))
-        ],
+        params={"x": Param("x", value=0.0, unit="mm")},
+        materials=[MaterialRegion(material_id=1, name="m", sdf_tree=mirrored)],
         metadata={"bbox_half_size": 0.5},
     )
     with pytest.raises(BBoxInferenceError):

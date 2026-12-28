@@ -15,8 +15,10 @@ from software_defined_matter import (
     MaterialRegion,
     Param,
     Part,
+    make_param_ref,
     sdf_2d_to_3d,
     sdf_primitive,
+    sdf_transform,
 )
 from software_defined_matter.bbox import (
     BBox3,
@@ -76,20 +78,16 @@ def test_shrinkwrap_empty_raises():
 
 
 def test_shrinkwrap_works_where_analytic_fails():
-    """An exp() expression slot is analytically unsupported (interval
-    inference has no exp rule; $ref rotations now resolve via the swept
-    envelope), but the numeric shrinkwrap evaluates the SDF and finds the
-    finite solid region.
+    """A mirror plane that a param places is analytically unsupported, but the
+    numeric shrinkwrap evaluates the SDF and finds the finite solid region.
     """
-    import math
-
-    from software_defined_matter.dsl.expr import expr_param, expr_unop
-
-    # exp(ln 5) = 5: same sphere the old fixture rotated.
-    tree = sdf_primitive("sphere", r=expr_unop("exp", expr_param("theta")))
+    # At x = 0 the plane halves the ball, so the mirror maps it onto itself.
+    tree = sdf_transform(
+        "mirror", sdf_primitive("sphere", r=5.0), n=[1.0, 0.0, 0.0], o=[make_param_ref("x"), 0, 0]
+    )
     part = Part(
         name="r",
-        params={"theta": Param("theta", math.log(5.0), free=False, unit="ratio")},
+        params={"x": Param("x", 0.0, free=False, unit="mm")},
         materials=[MaterialRegion(material_id=1, name="M", sdf_tree=tree)],
         metadata={"bbox": [[-10, -10, -10], [10, 10, 10]]},
     )
@@ -99,8 +97,7 @@ def test_shrinkwrap_works_where_analytic_fails():
 
     box = shrinkwrap_bbox(tree, part, probe_voxel=0.4, pad=1.0)
     assert np.all(np.isfinite(box.min_pt)) and np.all(np.isfinite(box.max_pt))
-    # Rotating a sphere of radius 5 doesn't change its bbox. With pad=1.0
-    # the shrinkwrap fits inside ±6.5.
+    # With pad=1.0 the shrinkwrap of a ball of radius 5 fits inside ±6.5.
     assert np.all(box.max_pt <= 6.5) and np.all(box.min_pt >= -6.5)
 
 

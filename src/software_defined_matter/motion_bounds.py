@@ -142,22 +142,11 @@ class _Intervals:
             return _outward(self.dofs[node["name"]])
         try:
             if kind == "unop":
-                lo, hi = self.expression(node["child"], dependencies)
-                op = node["op"]
-                if op == "exp":
-                    result = (math.exp(lo), math.exp(hi))
-                elif op == "log":
-                    result = (math.log(lo), math.log(hi))
-                else:
-                    result = _interval_unop(op, (lo, hi))
+                result = _interval_unop(node["op"], self.expression(node["child"], dependencies))
             elif kind == "binop":
                 lhs = self.expression(node["lhs"], dependencies)
                 rhs = self.expression(node["rhs"], dependencies)
-                result = (
-                    _power(lhs, rhs)
-                    if node["op"] == "pow"
-                    else _interval_binop(node["op"], lhs, rhs)
-                )
+                result = _interval_binop(node["op"], lhs, rhs)
             elif kind == "reduce":
                 children = [self.expression(c, dependencies) for c in node["children"]]
                 op = node["op"]
@@ -204,24 +193,6 @@ class _Intervals:
             return {k: resolve(v) for k, v in node.items()}
 
         return _infer_node_bbox(resolve(tree), values)
-
-
-def _power(base: Interval, exponent: Interval) -> Interval:
-    lo, hi = base
-    a, b = exponent
-    if a == b and float(a).is_integer():
-        if a < 0 and lo <= 0 <= hi:
-            raise UnsupportedExprError("Negative power over an interval spanning zero")
-        if a == 0:
-            return (1.0, 1.0)
-        values = [lo**a, hi**a]
-        if a > 0 and int(a) % 2 == 0 and lo <= 0 <= hi:
-            values.append(0.0)
-    elif lo < 0 or (lo == 0 and a <= 0):
-        raise UnsupportedExprError("Power requires a nonnegative base and a defined exponent range")
-    else:
-        values = [x**y for x in base for y in exponent]
-    return (min(values), max(values))
 
 
 def _padded(box: BBox, scale: float = 0.0) -> BBox:
