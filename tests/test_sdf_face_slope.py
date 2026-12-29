@@ -236,6 +236,21 @@ def test_the_slope_on_an_outline_points_out_whichever_way_it_is_listed(step, clo
         np.testing.assert_allclose(_slope_of_polygon(point, vertices), normal, atol=1e-6)
 
 
+@pytest.mark.parametrize("step", [1, -1], ids=["counterclockwise", "clockwise"])
+def test_the_slope_beside_an_upright_side_is_right_level_with_its_ends(step):
+    beside = {
+        (-1e-4, 0.0): [-1, 0],
+        (-1e-4, 3.0): [-1, 0],
+        (3.0001, 0.0): [1, 0],
+        (3.0001, 1.0): [1, 0],
+        (1.0001, 3.0): [1, 0],
+        (0.9999, 1.0): [1, 0],
+    }
+    for point, normal in beside.items():
+        slope = _slope_of_polygon(point, L_SHAPE[::step])
+        np.testing.assert_allclose(slope, normal, atol=1e-3)
+
+
 def test_both_halves_of_an_outline_that_crosses_itself_have_slopes_that_point_out():
     # Each half is inside by the even-odd rule, though one is listed clockwise.
     np.testing.assert_allclose(_slope_of_polygon([2.0, 0.25], CROSSED), [1, 0], atol=1e-6)
@@ -296,3 +311,14 @@ def test_a_loft_keeps_its_slopes_under_jit_right_on_its_faces():
         expected = slope(p, s)
     for got, want in zip(jax.jit(slope)(p, s), expected, strict=True):
         np.testing.assert_allclose(got, want, atol=1e-3)
+
+
+def test_the_flat_side_of_a_lofted_outline_has_its_outward_slope_under_jit():
+    # Compiled code may round a corner in two ways, and both ends of the side have to agree.
+    outline = jnp.asarray([[0.0, 0.0], [3.0, 0.0], [3.0, 2.5], [0.0, 2.5]])
+    stations = jnp.asarray([-2.0, 2.0])
+    slope = jax.grad(lambda p: sdf_ops.loft_shape([outline, outline], stations, p[None])[0])
+    x, z = np.random.default_rng(0).uniform([[0.1], [-1.9]], [[2.9], [1.9]], (2, 4000))
+    p = jnp.asarray(np.stack([x, np.full(4000, 2.5), z], axis=1), dtype=jnp.float32)
+    slopes = jax.jit(jax.vmap(slope))(p)
+    np.testing.assert_allclose(slopes, np.tile([0.0, 1.0, 0.0], (4000, 1)), atol=1e-6)

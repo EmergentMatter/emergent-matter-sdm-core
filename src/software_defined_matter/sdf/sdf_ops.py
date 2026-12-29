@@ -889,10 +889,11 @@ def _poly_sdf_batched(p2d, v):
     # Slope from the line of the nearest edge. ``side`` is the distance to that line,
     # positive where c3 holds. On the edge itself rounding decides c3, so the crossings
     # are counted again as if it held there, which says whether that side is inside.
-    # An edge with both ends above p, or both below, is not crossed either way, and p
-    # is on the side c1 names. On a vertex two edges are nearest, to within a millionth
-    # of their length: take the one crossed. Past a thousandth of the edge's length the
-    # plain slope is accurate, and it averages the two edges at a point midway.
+    # An edge with both ends above p, or both below, is not crossed either way. There c3
+    # says itself which side p is on, but for rounding on the edge, where it is the side
+    # that c1 names. On a vertex two edges are nearest, to within a millionth of their
+    # length: take the one crossed. Past a thousandth of the edge's length the plain
+    # slope is accurate, and it averages the two edges at a point midway.
     spans = c1 == c2
     nearest = dist_sq <= d_sq[..., jnp.newaxis] + 1e-12 * ee
     near = jnp.argmax(2 * nearest + spans, axis=-1)[..., jnp.newaxis]
@@ -903,7 +904,10 @@ def _poly_sdf_batched(p2d, v):
     ex, ey, wx, wy = take(e[..., 0]), take(e[..., 1]), take(w[..., 0]), take(w[..., 1])
     side = (ex * wy - ey * wx) / jnp.sqrt(take(ee))
     inside = _odd_crossings(c1, c2, c3 | (jnp.arange(v.shape[-2]) == near))
-    inside_if_c3 = jnp.where(take(spans), inside, inside ^ take(c1) ^ (ex > 0.0))
+    rounding = 8.0 * jnp.finfo(side.dtype).eps * (jnp.abs(ex * wy) + jnp.abs(ey * wx))
+    clear = jnp.abs(ex * wy - ey * wx) > rounding
+    beside = jnp.where(clear, inside == take(c3), inside ^ take(c1) ^ (ex > 0.0))
+    inside_if_c3 = jnp.where(take(spans), inside, beside)
     along = wx * ex + wy * ey
     on_edge = (along >= 0.0) & (along <= take(ee)) & (d_sq <= 1e-6 * take(ee)) & take(has_length)
     return _with_face_slope(d, jnp.where(inside_if_c3, -side, side), on_edge)
@@ -950,7 +954,8 @@ def loft_shape(verts_sections, zs, p, smooth=False):
     V0, V1 = V[idx], V[idx + 1]  # (..., N, 2)
     if not smooth:
         tt = t[..., jnp.newaxis, jnp.newaxis]
-        Vq = V0 * (1.0 - tt) + V1 * tt
+        # The ends of a level side have to round alike, also where compiled code fuses steps.
+        Vq = V0 + (V1 - V0) * tt
     else:
         im1 = jnp.clip(idx - 1, 0, n - 1)
         i2 = jnp.clip(idx + 2, 0, n - 1)
