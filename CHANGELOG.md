@@ -2,6 +2,20 @@
 
 <!-- towncrier release notes start -->
 
+## 1.6.0 (2026-12-30)
+
+### Minor
+
+- Add `compile_material_partition`, which names the material region that owns each point of a part with its free parameters live, following the documented order in which later regions override earlier ones, and `owner_from_fields`, the same rule applied to regional fields a caller already holds.
+
+### Patch
+
+- A metric given its own `grid_resolution`, such as `expr_metric("volume", grid_resolution=128)`, now returns the same number as that setting in the part's metadata. It used to scale the result by the wrong cell size. A per-axis list is refused.
+- The validity audit now checks `annular_sector`: its half angle must lie strictly between 0 and pi (at pi the ring gets a seam, and past pi the formula draws a different solid), its inner radius must stay below its outer radius, and its outer radius and height must be positive. Its docstring now says where its value falls short of the distance.
+- `infer_sdf_bbox` now encloses the solid of a `rotate_matrix` that is not a rotation, where its box could cut the solid off. A singular matrix, or one with a live entry, raises `BBoxInferenceError`, and an angle with infinite bounds sweeps a full turn instead of raising.
+- `infer_sdf_max_rate` no longer under-reports a `rotate_matrix` that is not a rotation: the rate now includes a bound on the matrix's norm, and a matrix with a live entry reports `UNKNOWN`. A twist, bend or taper under a rotation or a constant matrix now gets a finite bound over the box it is sampled on, for a live angle over its whole range, instead of `UNKNOWN`. In bounds mode a derived parameter that follows a live one is no longer read at its cached value alone.
+- `sdf_transform`'s docstring now states which way the rotations turn a shape: `rotate_x`, `rotate_y` and `rotate_z` evaluate their child at the query point turned by `angle`, so the shape turns by `-angle` (a body at +x under `rotate_z` with `angle=pi/2` lands at -y), and `rotate_matrix` turns it by `R`'s transpose. A test pins the convention on the compiled field.
+
 ## 1.5.1 (2026-12-15)
 
 ### Patch
