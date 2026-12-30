@@ -181,6 +181,19 @@ def test_a_shaping_cut_does_not_truncate_the_denominator():
     assert _density(_part(tree, res=128)) == pytest.approx((v_ball - v_cap) / v_ball, rel=5e-3)
 
 
+def test_a_rounded_row_of_copies_is_sampled_whole():
+    """A plain box stands in for the row in its envelope, and the round adds less to that."""
+    bellows = sdf_primitive("bellows", outer_r=6.0, inner_r=4.0, period=3.0, n_periods=3)
+    row = sdf_transform("repeat_finite", bellows, c=20.0, l=[1.0, 0.0, 0.0])
+    tree = sdf_modifier("round", row, r=2.0)
+    volume = expr_metric("volume")
+    sampled = float(compile_expr(volume, _part(tree))(jnp.zeros(0)))
+    wide = [[-40.0, -15.0, -10.0], [40.0, 15.0, 10.0]]
+    assert sampled == pytest.approx(
+        float(compile_expr(volume, _part(tree, bbox=wide))(jnp.zeros(0))), rel=0.02
+    )
+
+
 # ---------------------------------------------------------------------------
 # Does an explicit envelope still override the walk?
 # ---------------------------------------------------------------------------
