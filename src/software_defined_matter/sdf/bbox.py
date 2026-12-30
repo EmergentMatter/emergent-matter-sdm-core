@@ -147,7 +147,8 @@ BBoxStatus = Literal["absent", "authored", "unlabelled", "valid", "stale"]
 _BASIS_MODES = ("bounds", "values")
 
 #: Raised when the box rules below change what they give, so that a box stored
-#: under the old rules counts as stale. 2: blends, shells and other offsets.
+#: under the old rules counts as stale. 2: blends, shells and other offsets, and
+#: matrices that are no rotation.
 _BOX_RULES = 2
 
 
@@ -265,12 +266,12 @@ def _json_leaf(value: Any) -> Any:
 
 def _basis_holds(part: Part, basis: dict[str, Any]) -> bool:
     """Whether a cache's envelope, intervals and current values still match its basis."""
-    try:
     mode = basis["mode"]
+    try:
         now = _current_intervals(part)
-    except (BBoxInferenceError, TypeError, ValueError):
         intervals = now if mode == "values" else _ranges(part, now)
         fingerprint = _basis_fingerprint(part, mode, intervals)
+    except (BBoxInferenceError, TypeError, ValueError):
         return False
     if fingerprint != basis.get("fingerprint"):
         return False

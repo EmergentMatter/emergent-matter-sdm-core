@@ -10,6 +10,7 @@ as stored.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable
 
 import numpy as np
@@ -324,6 +325,45 @@ def test_a_box_inferred_under_older_rules_is_set_aside(monkeypatch):
     assert stored_bbox_status(part) == "valid"
     monkeypatch.undo()
     assert stored_bbox_status(part) == "stale"
+
+
+def _saved_by_an_older_release(tmp_path, **metadata) -> Part:
+    """A file as 1.5.1 wrote it. Its box takes the matrix for a rotation and cuts the solid."""
+    ball = {"type": "primitive", "kind": "sphere", "params": {"r": 1.0}}
+    halving = {"R": [[0.5, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]}
+    tree = {"type": "transform", "transform": "rotate_matrix", "child": ball, "params": halving}
+    box = [[-0.5, -1.0, -1.0], [0.5, 1.0, 1.0]]
+    basis = {
+        "source": "inferred",
+        "mode": "bounds",
+        "bbox": box,
+        "fingerprint": "sha256:b04aa8894a3220263f7b6fabb067ad5c349c73708dbbb89f0e90efc3e6b652bd",
+    }
+    document = {
+        "schema_version": "0.2",
+        "name": "p",
+        "metadata": {"bbox": box, BBOX_BASIS_KEY: basis, **metadata},
+        "params": {},
+        "materials": [{"material_id": 1, "name": "m", "sdf_tree": tree}],
+    }
+    path = tmp_path / "older.sdm"
+    path.write_text(json.dumps(document))
+    return load_part(path)
+
+
+def test_a_box_that_an_older_release_saved_is_inferred_again(tmp_path):
+    part = _saved_by_an_older_release(tmp_path)
+    assert stored_bbox_status(part) == "stale"
+    lo, hi = _domain(part)
+    assert (lo[0], hi[0]) == pytest.approx((-2.0, 2.0), abs=EXACT)
+
+
+def test_a_crop_that_an_author_chose_in_an_older_release_stays(tmp_path):
+    part = _saved_by_an_older_release(
+        tmp_path, bbox=CROP, **{BBOX_BASIS_KEY: {"source": "authored"}}
+    )
+    assert stored_bbox_status(part) == "authored"
+    assert stored_bbox(part) == CROP
 
 
 def test_a_look_at_a_stored_box_works_the_relations_out_once(monkeypatch):
