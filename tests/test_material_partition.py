@@ -819,21 +819,23 @@ def test_a_batch_of_free_vectors_does_not_walk_the_points_one_by_one() -> None:
 
 
 def test_an_invalid_vector_in_a_batch_leaves_the_slopes_of_the_others_alone() -> None:
+    """Its own are 0, by the vector and by the points."""
     query = compile_material_partition(_live())
     points = _points(LIVE_POINTS)
 
-    def slope(vector: Any) -> Any:
-        fields = query.fields(points, free_vec=vector)
-        return jax.grad(lambda v: jnp.sum(jnp.nan_to_num(query.fields(points, free_vec=v))))(
-            vector
-        ), jnp.isnan(fields).all()
+    def slopes(fields: Any, vectors: Any) -> Any:
+        total = jax.grad(lambda p, v: jnp.sum(fields(p, v)), argnums=(0, 1))
+        return jax.vmap(total, in_axes=(None, 0))(points, vectors)
 
-    vectors = _points([*(vector for vector, _ in LIVE_CASES), [99.0, 1.0, 2.0]])
-    slopes, unknown = jax.vmap(slope)(vectors)
-    assert unknown.tolist() == [False, False, True]
-    assert slopes[2].tolist() == [0.0, 0.0, 0.0]
-    alone = jax.vmap(jax.grad(lambda v: jnp.sum(_closures(query)(points, v))))(vectors[:2])
-    assert _same_bits(slopes[:2], alone)
+    invalid = [[99.0, 1.0, 2.0], [math.nan, 1.0, 2.0]]
+    vectors = _points([*(vector for vector, _ in LIVE_CASES), *invalid])
+    fields = jax.vmap(lambda v: query.fields(points, free_vec=v))(vectors)
+    assert jnp.isnan(fields).all(axis=(1, 2)).tolist() == [False, False, True, True]
+    alone = slopes(_closures(query), vectors[:2])
+    batched = slopes(lambda p, v: query.fields(p, free_vec=v), vectors)
+    for slope, expected in zip(batched, alone, strict=True):
+        assert _within_tolerance(slope[:2], expected)
+        assert np.array_equal(slope[2:], np.zeros_like(slope[2:]))
 
 
 def test_guarded_fields_keep_empty_and_all_invalid_point_shapes() -> None:

@@ -1049,6 +1049,18 @@ def test_the_boxes_of_all_components_rest_on_one_reading_of_the_ranges(monkeypat
     assert len(readings) == 1
 
 
+def test_components_have_no_box_where_a_pose_range_is_not_a_pair():
+    """The shader itself needs none of the ranges, so it still comes out."""
+    turned = sdf_transform("rotate_z", sdf_primitive("sphere", r=1.0), angle=make_param_ref("q"))
+    pose = Param("q", 0.1, unit="rad", ui={"role": "pose", "explore_bounds": [0.0]})
+    em = _emit(
+        sdf_op("union", [turned, sdf_transform("translate", turned, t=[9.0, 0.0, 0.0])]),
+        params=[pose],
+        metadata={"bbox": [[-3.0] * 3, [12.0, 3.0, 3.0]]},
+    )
+    assert [c["bbox"] for c in em.components] == [None, None]
+
+
 def test_missing_labels_fall_back_to_a_positional_name():
     em = _emit(sdf_op("union", [sdf_primitive("sphere", r=1.0), sdf_primitive("box", b=[1, 1, 1])]))
     assert _comp_labels(em) == ["component_0", "component_1"]

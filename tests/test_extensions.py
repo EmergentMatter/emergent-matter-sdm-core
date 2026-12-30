@@ -23,6 +23,7 @@ from software_defined_matter import (
     sdf_modifier,
     sdf_op,
     sdf_primitive,
+    sdf_transform,
     validate,
 )
 from software_defined_matter.dsl.expr import expr_binop, expr_num, expr_param
@@ -437,6 +438,23 @@ def test_a_round_grows_a_kind_that_wraps_a_shape_as_far_as_the_shape():
     bare = sdf_modifier("round", GRAIN, r=2.0)
     assert _at(tree, (19.9, 0.0, 0.0)) < 0.0
     assert infer_sdf_bbox(tree, _part(tree)) == infer_sdf_bbox(bare, _part(bare))
+
+
+def test_a_round_grows_a_kind_that_lifts_an_outline_as_far_as_the_outline():
+    """Along x the outline reads a fifth of the distance."""
+    oval = sdf_transform("scale_axis", sdf_primitive("circle_2d", r=1.0), s=[5.0, 1.0])
+
+    def compile_lifted(node, ctx):
+        outline = ctx.compile_child(node["children"][0])
+        return lambda p, free_vec: jnp.maximum(outline(p[:, :2], free_vec), jnp.abs(p[:, 2]) - 3.0)
+
+    def bbox(node, ctx):
+        (x0, y0), (x1, y1) = ctx.bbox_2d(node["children"][0])
+        return ((x0, y0, -3.0 - ctx.level), (x1, y1, 3.0 + ctx.level))
+
+    tree = sdf_modifier("round", _wrapping(oval, compile=compile_lifted, bbox=bbox), r=1.0)
+    assert _at(tree, (9.9, 0.0, 0.0)) < 0.0
+    assert infer_sdf_bbox(tree, _part(tree)) == ((-10.0, -2.0, -4.0), (10.0, 2.0, 4.0))
 
 
 def test_a_kind_asks_for_the_box_of_a_shape_at_another_level():

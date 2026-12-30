@@ -444,6 +444,20 @@ def test_a_round_reaches_along_a_sweep_past_its_flat_end():
     assert infer_sdf_bbox(tree, _part_with_tree(tree))[1][0] >= end
 
 
+@pytest.mark.parametrize(
+    "path",
+    [{"path_kind": "polyline", "closed": True}, {"path_kind": "bspline"}],
+    ids=["closed", "smooth"],
+)
+def test_a_loop_has_no_end_for_a_round_to_reach_past(path):
+    """Its box is that of the loop whose outline is rounded by as much."""
+    corners = [[0.0, 0.0, 0.0], [5.0, 0.0, 0.0], [5.0, 5.0, 0.0], [0.0, 5.0, 0.0]]
+    thin, thick = (sdf_sweep(sdf_primitive("circle_2d", r=r), corners, **path) for r in (1.0, 1.5))
+    rounded = sdf_modifier("round", thin, r=0.5)
+    box = infer_sdf_bbox(rounded, _part_with_tree(rounded))
+    assert box == infer_sdf_bbox(thick, _part_with_tree(thick))
+
+
 def test_a_round_has_no_bound_where_a_radius_of_its_child_can_reach_zero():
     """Such an ellipsoid reads almost nothing far out along its longer axes."""
     flat = sdf_primitive("ellipsoid", r=[5.0, 5.0, make_param_ref("r")])
