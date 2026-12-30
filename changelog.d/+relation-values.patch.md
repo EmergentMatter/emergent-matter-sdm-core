@@ -1,0 +1,1 @@
+A box or a rate now works out each derived parameter from its inputs. It read the stored value, which stays behind when an input is changed by hand, so exports and metrics could cut the part off. A size written with `exp`, `log`, `sin`, `cos` or any power has a box over its range too. A negative power whose range holds 0 has none, where it got one that was too small.

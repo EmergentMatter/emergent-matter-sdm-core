@@ -31,6 +31,8 @@ Optional hooks: `validate`, `features`, `envelope`, `make_fallback`, `csg_like` 
 - Read parameters through `ctx.resolve(value, free_vec)` so `$ref` values and gradients work.
 - `ctx.binding.layered(names, getter)` evaluates a subtree with values of your own, such as a number interpolated per point: pass it to `ctx.compile_child(tree, binding)`.
 - In `bbox`, bound a payload leaf with `ctx.value_range(leaf)`, which returns `(lo, hi)`.
+- A `round`, an `onion`, a `displace` or a blend around your kind takes a length off its value. Your box is grown by that length, which is enough if the value outside the box is at least the distance to it. For a value that rises slower, `bbox` runs once more with the length as `ctx.level`: return the box of the points that read at most `ctx.level`. If yours reads a fifth of the distance, that is `half + 5.0 * ctx.level`.
+- `ctx.bbox(tree)` and `ctx.bbox_2d(tree)` bound the points where a subtree that your kind wraps reads at most `ctx.level`. If your value is not the subtree's own, ask for the level that yours comes to: `ctx.bbox(tree, 2.0 * ctx.level)` if you halve it, `ctx.bbox(tree, ctx.level + r)` if you take `r` off it.
 - A payload is untrusted input. Check it in `validate`.
 - Raise the `version` when the payload's shape changes. A spec reads only the versions it lists; any other version falls back.
 - Do not rely on anything outside the contexts.

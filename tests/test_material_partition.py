@@ -25,6 +25,7 @@ from software_defined_matter import (
     Param,
     Part,
     extensions,
+    sdf_op,
     sdf_primitive,
     sdf_transform,
 )
@@ -792,6 +793,51 @@ def test_nonfinite_sample_isolation_survives_parameter_vmap(transformed: bool) -
     assert _within_tolerance(actual_vjp, expected_vjp)
 
 
+def _runs_point_by_point(jaxpr: Any) -> bool:
+    """Whether a program always walks the points one at a time, and not in a branch alone."""
+    for eqn in jaxpr.eqns:
+        if eqn.primitive.name == "scan":
+            return True
+        if eqn.primitive.name != "cond":
+            inner = (getattr(p, "jaxpr", p) for p in eqn.params.values())
+            if any(hasattr(p, "eqns") and _runs_point_by_point(p) for p in inner):
+                return True
+    return False
+
+
+def test_a_batch_of_free_vectors_does_not_walk_the_points_one_by_one() -> None:
+    """A condition that differs from vector to vector would run both of its branches."""
+    query = compile_material_partition(_live())
+    points = _points(LIVE_POINTS)
+
+    def slopes(vectors: Any) -> Any:
+        return jax.vmap(jax.grad(lambda v: jnp.sum(query.fields(points, free_vec=v))))(vectors)
+
+    vectors = _points([vector for vector, _ in LIVE_CASES])
+    assert not _runs_point_by_point(jax.make_jaxpr(slopes)(vectors).jaxpr)
+    assert _runs_point_by_point(jax.make_jaxpr(lambda p: jax.lax.map(jnp.sum, p))(points).jaxpr)
+
+
+def test_an_invalid_vector_in_a_batch_leaves_the_slopes_of_the_others_alone() -> None:
+    """Its own are 0, by the vector and by the points."""
+    query = compile_material_partition(_live())
+    points = _points(LIVE_POINTS)
+
+    def slopes(fields: Any, vectors: Any) -> Any:
+        total = jax.grad(lambda p, v: jnp.sum(fields(p, v)), argnums=(0, 1))
+        return jax.vmap(total, in_axes=(None, 0))(points, vectors)
+
+    invalid = [[99.0, 1.0, 2.0], [math.nan, 1.0, 2.0]]
+    vectors = _points([*(vector for vector, _ in LIVE_CASES), *invalid])
+    fields = jax.vmap(lambda v: query.fields(points, free_vec=v))(vectors)
+    assert jnp.isnan(fields).all(axis=(1, 2)).tolist() == [False, False, True, True]
+    alone = slopes(_closures(query), vectors[:2])
+    batched = slopes(lambda p, v: query.fields(p, free_vec=v), vectors)
+    for slope, expected in zip(batched, alone, strict=True):
+        assert _within_tolerance(slope[:2], expected)
+        assert np.array_equal(slope[2:], np.zeros_like(slope[2:]))
+
+
 def test_guarded_fields_keep_empty_and_all_invalid_point_shapes() -> None:
     query = compile_material_partition(_translated_cone())
     for leading in ((), (2,), (2, 2), (0,), (2, 0)):
@@ -886,6 +932,17 @@ def test_the_owner_is_the_rule_applied_to_the_fields_bit_for_bit_at_a_shared_fac
     # A zero band of 1e-9 would hand some of these points to another region.
     banded = np.max(np.where(fields <= 1e-9, np.arange(2)[:, None], OUTSIDE), axis=0)
     assert bool(np.any(banded != owners))
+
+
+def test_the_film_over_a_hole_whose_cutter_starts_flush_with_a_face_has_an_owner() -> None:
+    plate = sdf_primitive("box", b=[4.0, 4.0, 1.0])
+    drill = sdf_transform(
+        "translate", sdf_primitive("capped_cylinder", r=1.0, h=5.0), t=[0, 0, -4.0]
+    )
+    query = compile_material_partition(_part([(1, "plate", sdf_op("subtract", [plate, drill]))]))
+    beside = 1e-3
+    mouth = [[0.0, 0.0, z] for z in (1.0 - beside, 1.0, 1.0 + beside)]
+    assert _owners(query, mouth) == [OUTSIDE, 0, OUTSIDE]
 
 
 def test_a_stored_box_is_not_read_and_no_point_is_skipped() -> None:

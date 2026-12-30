@@ -12,6 +12,7 @@ from software_defined_matter import (
     MaterialRegion,
     Param,
     Part,
+    sdf_modifier,
     sdf_op,
     sdf_primitive,
     sdf_transform,
@@ -294,11 +295,25 @@ def test_shader_automatically_publishes_body_and_scene_envelopes():
     _contains(enlarged.bbox, np.array([[-1, -1, -1], [1, 1, 1]]))
 
 
+@pytest.mark.parametrize(
+    "region",
+    [
+        sdf_op("smooth_union", [sdf_primitive("sphere", r=1), sdf_primitive("sphere", r=1)], k=0.5),
+        sdf_modifier("onion", sdf_primitive("sphere", r=1), thickness=0.125),
+    ],
+    ids=["blend", "shell"],
+)
+def test_a_body_has_room_for_what_a_blend_or_a_shell_adds(region):
+    part = _part(ops=[_translate()], dofs=[_dof(unit="mm", bounds=(0, 10))], region=region)
+    result = infer_motion_bounds(part)
+    _contains(result.bbox, np.array([[-1.125, 0, 0], [11.125, 0, 0], [0, 1.125, 0]]))
+    assert result.bbox[1][0] < 11.126
+
+
 def test_uninferable_rest_field_requires_an_authored_full_motion_box():
-    region = sdf_op(
-        "smooth_union", [sdf_primitive("sphere", r=1), sdf_primitive("sphere", r=1)], k=0.5
-    )
-    part = _part(region=region)
+    """A wedge between two planes has no end, and an authored box may crop it."""
+    planes = [sdf_primitive("plane", n=n, h=0.0) for n in ([1, 0, 0], [0, 1, 0])]
+    part = _part(region=sdf_op("intersect", planes))
     with pytest.raises(BBoxInferenceError, match="Supply metadata.bbox"):
         infer_motion_bounds(part)
     part.metadata["bbox"] = [[-10, -10, -10], [10, 10, 10]]

@@ -151,15 +151,17 @@ class BBoxContext:
 
     ``intervals`` maps param names to value ranges. ``bbox(tree)`` bounds a 3-D
     subtree as ``((x0, y0, z0), (x1, y1, z1))``; ``bbox_2d(tree)`` bounds a 2-D
-    primitive as ``((x0, y0), (x1, y1))``. ``value_range(leaf)`` is ``(lo, hi)`` for
-    one scalar payload leaf (a number, a ``$ref``, an expression); map it over a
-    list's items for a vector.
+    one as ``((x0, y0), (x1, y1))``. Both bound the points where the subtree reads
+    at most ``level``, which is 0 for its solid, and take another level as a second
+    argument. ``value_range(leaf)`` is ``(lo, hi)`` for one scalar payload leaf (a
+    number, a ``$ref``, an expression); map it over a list's items for a vector.
     """
 
     intervals: Mapping[str, tuple[float, float]]
-    bbox: Callable[[Any], Any]
-    bbox_2d: Callable[[Any], Any]
+    bbox: Callable[..., Any]
+    bbox_2d: Callable[..., Any]
     value_range: Callable[[Any], tuple[float, float]]
+    level: float = 0.0
 
 
 @dataclass(frozen=True)

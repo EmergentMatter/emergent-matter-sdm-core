@@ -468,11 +468,12 @@ def _default_envelope_tree(part: Part) -> SDFTree | None:
 
 
 def _resolve_bbox(part: Part, envelope_tree: SDFTree | None) -> tuple:
-    """Return the sampling box: a domain that encloses the part's envelope.
-    The box is inferred from the **envelope**, not from the part. The envelope
-    always contains the part and is sometimes larger, and a box sized to the
-    part alone would truncate the denominator. E.g. for ``subtract(sphere, cap_cylinder)``,
-    the part stops at z = 4 where its envelope reaches z = 5.
+    """Return the sampling box: a domain that encloses the part and its envelope.
+    The envelope can be larger, and a box sized to the part alone would truncate
+    the denominator. E.g. for ``subtract(sphere, cap_cylinder)``, the part stops
+    at z = 4 where its envelope reaches z = 5. It can also be smaller: a plain box
+    stands in it for a row of copies, and a ``round`` around the row can add more
+    to the copies than to that box.
 
     The box is a constant w.r.t. ``free_vec`` (stop-gradient by construction);
     its tightness is per outer iteration, so the optimiser must re-derive
@@ -485,18 +486,24 @@ def _resolve_bbox(part: Part, envelope_tree: SDFTree | None) -> tuple:
     box that was inferred rather than authored counts only while its basis
     still matches the part (:func:`software_defined_matter.sdf.bbox.stored_bbox`).
     """
-    from software_defined_matter.sdf.bbox import BBoxInferenceError, infer_sdf_bbox, stored_bbox
+    from software_defined_matter.sdf.bbox import (
+        BBoxInferenceError,
+        _bbox_enclose,
+        infer_sdf_bbox,
+        stored_bbox,
+    )
 
     override = stored_bbox(part)
     if override is not None:
         lo, hi = override
         return (tuple(lo), tuple(hi))
 
-    target = envelope_tree if envelope_tree is not None else part.computed_envelope()
-    if target is None:
+    own = part.computed_envelope()
+    if own is None:
         raise ValueError("compile_expr needs a Part with >=1 material to infer a sampling bbox.")
+    trees = [own] if envelope_tree is None else [own, envelope_tree]
     try:
-        return infer_sdf_bbox(target, part, mode="values")
+        return _bbox_enclose(infer_sdf_bbox(tree, part, mode="values") for tree in trees)
     except BBoxInferenceError as exc:
         raise ValueError(
             f"Cannot infer a metric-sampling bbox for part {part.name!r}: {exc}\n"

@@ -34,7 +34,13 @@ from typing import Any, NamedTuple
 import numpy as np
 
 from software_defined_matter.model import Part, SDFTree
-from software_defined_matter.sdf.bbox import BBox, infer_sdf_bbox, stored_bbox
+from software_defined_matter.sdf.bbox import (
+    BBox,
+    _infer_node_bbox,
+    build_param_intervals,
+    infer_sdf_bbox,
+    stored_bbox,
+)
 
 # The 2-D curve primitives, which have no PrimSpec because they are not lib
 # functions: each evaluates as the exact polygon SDF of its own sampled
@@ -2498,10 +2504,15 @@ def _component_bboxes(nodes: list[SDFTree], part: Part) -> list[BBox | None]:
     Returns:
         list[BBox | None]: Positional, one entry per node.
     """
+    try:
+        # Once for all of them: a part can have more relations than components.
+        intervals = build_param_intervals(part)
+    except Exception:  # noqa: BLE001 -- an answer for each of them, see docstring
+        return [None] * len(nodes)
     out: list[BBox | None] = []
     for node in nodes:
         try:
-            out.append(infer_sdf_bbox(node, part))
+            out.append(_infer_node_bbox(node, intervals))
         except Exception:  # noqa: BLE001 -- unbounded is an answer, see docstring
             out.append(None)
     return out

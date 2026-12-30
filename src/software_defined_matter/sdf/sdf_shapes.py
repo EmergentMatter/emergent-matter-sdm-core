@@ -789,7 +789,9 @@ def annular_sector(p, inner_r, outer_r, half_angle, height):
     in radians, above 0 and below pi, and may exceed pi/2 (a reflex sector). At
     pi the two bounding planes coincide and leave a seam through the ring, and
     past pi the formula describes a different solid, so a ``half_angle`` of pi or
-    more violates the sector's validity rule. Build a full ring as a capped
+    more violates the sector's validity rule. The rule reads the angle in 64 bits.
+    Within 3e-8 of pi an angle passes it and still rounds past pi in 32 bits, where
+    the signs on the plane of the seam turn round. Build a full ring as a capped
     cylinder with its bore subtracted.
 
     The angular bound is the distance to the two bounding half-planes, not

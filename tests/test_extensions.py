@@ -18,9 +18,12 @@ from software_defined_matter import (
     Port,
     extensions,
     min_schema_version_for,
+    sdf_2d_to_3d,
     sdf_extension,
+    sdf_modifier,
     sdf_op,
     sdf_primitive,
+    sdf_transform,
     validate,
 )
 from software_defined_matter.dsl.expr import expr_binop, expr_num, expr_param
@@ -402,6 +405,109 @@ def test_registered_bbox_and_rate_come_from_the_kind():
     part = _part(node)
     assert infer_sdf_bbox(node, part) == ((-5.0, -5.0, -5.0), (5.0, 5.0, 5.0))
     assert infer_sdf_max_rate(node, part) == math.inf
+
+
+def test_a_round_grows_the_box_that_a_kind_returns():
+    extensions.register_extension(_spec())
+    tree = sdf_modifier("round", _node(half=2.0), r=0.5)
+    assert infer_sdf_bbox(tree, _part(tree)) == ((-2.5,) * 3, (2.5,) * 3)
+
+
+def test_a_kind_that_rises_slower_than_the_distance_says_how_far_out_it_reads():
+    """This one reads a fifth of the distance, so half a millimetre of round reaches five times
+    as far."""
+
+    def compile_fifth(node, ctx):
+        block = _compile(node, ctx)
+        return lambda p, free_vec: 0.2 * block(p, free_vec)
+
+    def bbox(node, ctx):
+        half = node["payload"]["half"] + 5.0 * ctx.level
+        return ((-half,) * 3, (half,) * 3)
+
+    extensions.register_extension(_spec(compile=compile_fifth, bbox=bbox))
+    tree = sdf_modifier("round", _node(half=2.0), r=0.5)
+    assert _at(tree, (4.4, 0.0, 0.0)) < 0.0
+    assert infer_sdf_bbox(tree, _part(tree)) == ((-4.5,) * 3, (4.5,) * 3)
+
+
+def test_a_round_grows_the_box_of_the_fallback_that_stands_in():
+    tree = sdf_modifier("round", _node(fallback_half=1.0), r=0.5)
+    assert infer_sdf_bbox(tree, _part(tree)) == ((-1.5,) * 3, (1.5,) * 3)
+
+
+#: Along x it reads a fifth of the distance, so what a round takes off reaches five times as far.
+GRAIN = sdf_primitive("ellipsoid", r=[10.0, 2.0, 2.0])
+
+
+def _wrapping(child, **over):
+    """A node of a kind that reads what its child reads, unless ``over`` says otherwise."""
+    kw = {
+        "compile": lambda node, ctx: ctx.compile_child(node["children"][0]),
+        "bbox": lambda node, ctx: ctx.bbox(node["children"][0]),
+        **over,
+    }
+    extensions.register_extension(_spec(**kw))
+    return {**_node(), "children": [child]}
+
+
+def test_a_round_grows_a_kind_that_wraps_a_shape_as_far_as_the_shape():
+    tree = sdf_modifier("round", _wrapping(GRAIN), r=2.0)
+    bare = sdf_modifier("round", GRAIN, r=2.0)
+    assert _at(tree, (19.9, 0.0, 0.0)) < 0.0
+    assert infer_sdf_bbox(tree, _part(tree)) == infer_sdf_bbox(bare, _part(bare))
+
+
+def test_a_round_grows_a_kind_that_lifts_an_outline_as_far_as_the_outline():
+    """Along x the outline reads a fifth of the distance."""
+    oval = sdf_transform("scale_axis", sdf_primitive("circle_2d", r=1.0), s=[5.0, 1.0])
+
+    def compile_lifted(node, ctx):
+        outline = ctx.compile_child(node["children"][0])
+        return lambda p, free_vec: jnp.maximum(outline(p[:, :2], free_vec), jnp.abs(p[:, 2]) - 3.0)
+
+    def bbox(node, ctx):
+        (x0, y0), (x1, y1) = ctx.bbox_2d(node["children"][0])
+        return ((x0, y0, -3.0 - ctx.level), (x1, y1, 3.0 + ctx.level))
+
+    tree = sdf_modifier("round", _wrapping(oval, compile=compile_lifted, bbox=bbox), r=1.0)
+    assert _at(tree, (9.9, 0.0, 0.0)) < 0.0
+    assert infer_sdf_bbox(tree, _part(tree)) == ((-10.0, -2.0, -4.0), (10.0, 2.0, 4.0))
+
+
+def test_a_kind_asks_for_the_box_of_a_shape_at_another_level():
+    """This one reads half of what its child reads, so its box asks for the child's at twice."""
+
+    def compile_half(node, ctx):
+        child = ctx.compile_child(node["children"][0])
+        return lambda p, free_vec: 0.5 * child(p, free_vec)
+
+    node = _wrapping(
+        GRAIN,
+        compile=compile_half,
+        bbox=lambda node, ctx: ctx.bbox(node["children"][0], 2.0 * ctx.level),
+    )
+    tree = sdf_modifier("round", node, r=2.0)
+    assert _at(tree, (29.9, 0.0, 0.0)) < 0.0
+    lo, hi = infer_sdf_bbox(tree, _part(tree))
+    assert (lo[0], hi[0]) == (-30.0, 30.0)
+    assert infer_sdf_bbox(node, _part(node))[1] == (10.0, 2.0, 2.0)
+
+
+def test_a_round_grows_a_2d_kind_in_its_own_plane():
+    extensions.register_extension(_spec(dim=2, bbox=lambda n, c: ((-1.0, -2.0), (3.0, 4.0))))
+    flat = bbox_mod._infer_node_bbox(_node(), {}, 0.5, dim=2)
+    assert flat == ((-1.5, -2.5, 0.0), (3.5, 4.5, 0.0))
+
+
+def test_a_2d_kind_bounds_its_share_of_an_outline():
+    extensions.register_extension(_spec(dim=2, bbox=lambda n, c: ((-1.0, -2.0), (3.0, 4.0))))
+    disc = sdf_primitive("circle_2d", r=2.0)
+    flat = sdf_extension(EXT, 1, {"half": 1.0}, sdf_primitive("box_2d", b=[1.0, 3.0]))
+    tree = sdf_2d_to_3d("extrusion", sdf_op("union", [flat, disc]), h=5.0)
+    assert infer_sdf_bbox(tree, _part(tree)) == ((-2.0, -2.0, -5.0), (3.0, 4.0, 5.0))
+    extensions.unregister_extension(EXT)
+    assert infer_sdf_bbox(tree, _part(tree)) == ((-2.0, -3.0, -5.0), (2.0, 3.0, 5.0))
 
 
 def test_bbox_context_supplies_interval_helpers():

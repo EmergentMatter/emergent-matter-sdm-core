@@ -187,9 +187,11 @@ def _node_features(node: Any, intervals: dict[str, Interval]) -> list[float | No
         out = _node_features(node.get("child"), intervals)
         kw = node.get("params") or {}
         if node.get("modifier") == "onion":
-            # `onion` turns a solid into a shell of this wall thickness. The
-            # shell is the thinnest thing in the subtree by construction.
-            out.append(_min_scalar(kw.get("thickness", kw.get("t")), intervals))
+            # `onion` puts its thickness to both sides of the solid's surface, so
+            # the wall is twice that. It is the thinnest thing in the subtree by
+            # construction.
+            half = _min_scalar(kw.get("thickness", kw.get("t")), intervals)
+            out.append(None if half is None else 2.0 * half)
         return out
 
     if node_type in ("op", "loft"):

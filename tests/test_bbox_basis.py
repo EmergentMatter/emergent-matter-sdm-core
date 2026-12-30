@@ -10,7 +10,7 @@ as stored.
 
 from __future__ import annotations
 
-import math
+import json
 from collections.abc import Callable
 
 import numpy as np
@@ -28,10 +28,10 @@ from software_defined_matter import (
 )
 from software_defined_matter.bbox import tighten_part_bbox
 from software_defined_matter.dsl.expr import _resolve_bbox as metric_domain
-from software_defined_matter.dsl.expr import expr_param, expr_unop
 from software_defined_matter.glsl import emit_glsl
 from software_defined_matter.grid_sampling import material_bbox, resolve_bbox
 from software_defined_matter.motion_bounds import infer_motion_bounds
+from software_defined_matter.sdf import bbox as bbox_rules
 from software_defined_matter.sdf.bbox import (
     BBOX_BASIS_KEY,
     BBoxInferenceError,
@@ -258,14 +258,14 @@ def test_tightening_inside_an_authored_crop_keeps_it_authored():
 
 
 def test_tightening_inside_bbox_half_size_leaves_the_result_unlabelled():
-    # exp() has no interval rule, so analytic inference refuses this radius of 2.
-    radius = expr_unop("exp", expr_param("t"))
+    # Analytic inference refuses a mirror whose plane a param places. At x = 0 the
+    # plane halves the ball, so the mirror maps it onto itself.
+    ball = sdf_primitive("sphere", r=2.0)
+    mirrored = sdf_transform("mirror", ball, n=[1.0, 0.0, 0.0], o=[make_param_ref("x"), 0, 0])
     part = Part(
         name="ball",
-        params={"t": Param("t", value=math.log(2.0), unit="ratio")},
-        materials=[
-            MaterialRegion(material_id=1, name="m", sdf_tree=sdf_primitive("sphere", r=radius))
-        ],
+        params={"x": Param("x", value=0.0, unit="mm")},
+        materials=[MaterialRegion(material_id=1, name="m", sdf_tree=mirrored)],
         metadata={"bbox_half_size": 0.5},
     )
     with pytest.raises(BBoxInferenceError):
@@ -307,6 +307,75 @@ def test_a_relation_driven_radius_sets_the_box_aside_when_its_input_moves_inside
     part.refresh_derived()
     assert stored_bbox_status(part) == "stale"
     assert _contains(*_domain(part), GROWN_POINT)
+
+
+def test_a_box_is_not_called_valid_when_a_relation_cannot_be_worked_out():
+    part = _relation_ball()
+    part.params["r"].bounds = (0.5, 3.0)
+    del part.params["a"]
+    part.infer_bbox_from_sdf()
+    assert stored_bbox_status(part) == "stale"
+
+
+def test_a_box_inferred_under_older_rules_is_set_aside(monkeypatch):
+    """The rules of an older release can have stopped short of the part."""
+    part = _ball()
+    monkeypatch.setattr(bbox_rules, "_BOX_RULES", bbox_rules._BOX_RULES - 1)
+    part.infer_bbox_from_sdf()
+    assert stored_bbox_status(part) == "valid"
+    monkeypatch.undo()
+    assert stored_bbox_status(part) == "stale"
+
+
+def _saved_by_an_older_release(tmp_path, **metadata) -> Part:
+    """A file as 1.5.1 wrote it. Its box takes the matrix for a rotation and cuts the solid."""
+    ball = {"type": "primitive", "kind": "sphere", "params": {"r": 1.0}}
+    halving = {"R": [[0.5, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]}
+    tree = {"type": "transform", "transform": "rotate_matrix", "child": ball, "params": halving}
+    box = [[-0.5, -1.0, -1.0], [0.5, 1.0, 1.0]]
+    basis = {
+        "source": "inferred",
+        "mode": "bounds",
+        "bbox": box,
+        "fingerprint": "sha256:b04aa8894a3220263f7b6fabb067ad5c349c73708dbbb89f0e90efc3e6b652bd",
+    }
+    document = {
+        "schema_version": "0.2",
+        "name": "p",
+        "metadata": {"bbox": box, BBOX_BASIS_KEY: basis, **metadata},
+        "params": {},
+        "materials": [{"material_id": 1, "name": "m", "sdf_tree": tree}],
+    }
+    path = tmp_path / "older.sdm"
+    path.write_text(json.dumps(document))
+    return load_part(path)
+
+
+def test_a_box_that_an_older_release_saved_is_inferred_again(tmp_path):
+    part = _saved_by_an_older_release(tmp_path)
+    assert stored_bbox_status(part) == "stale"
+    lo, hi = _domain(part)
+    assert (lo[0], hi[0]) == pytest.approx((-2.0, 2.0), abs=EXACT)
+
+
+def test_a_crop_that_an_author_chose_in_an_older_release_stays(tmp_path):
+    part = _saved_by_an_older_release(
+        tmp_path, bbox=CROP, **{BBOX_BASIS_KEY: {"source": "authored"}}
+    )
+    assert stored_bbox_status(part) == "authored"
+    assert stored_bbox(part) == CROP
+
+
+def test_a_look_at_a_stored_box_works_the_relations_out_once(monkeypatch):
+    part = _relation_ball()
+    part.infer_bbox_from_sdf()
+    looks = []
+    worked_out = bbox_rules._current_intervals
+    monkeypatch.setattr(
+        bbox_rules, "_current_intervals", lambda part: looks.append(part) or worked_out(part)
+    )
+    assert stored_bbox_status(part) == "valid"
+    assert len(looks) == 1
 
 
 def test_metric_compilation_sets_a_stale_box_aside():

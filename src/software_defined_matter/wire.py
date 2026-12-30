@@ -256,7 +256,7 @@ class NodeSpec:
       - ``removes_material``: a CSG op whose non-first children are
         porosity, not solid (``subtract`` / ``smooth_subtract``).
       - ``hollows``: a modifier that turns a solid into a shell
-        (``onion``); its envelope is the solid it was hollowed from.
+        (``onion``); its envelope is the shell with its hollow filled.
       - ``tiles``: a transform that repeats a child through a finite
         domain (``repeat_finite``); its envelope is that domain.
 
@@ -637,8 +637,8 @@ MODIFIERS: dict[str, NodeSpec] = {
     ),
 }
 
-#: Modifiers that hollow the child out -- ``sdf/envelope.py`` drops the
-#: modifier and measures the solid it was hollowed from.
+#: Modifiers that hollow the child out -- ``sdf/envelope.py`` fills the
+#: hollow and measures the solid out to the wall's outer side.
 HOLLOWING_MODIFIERS = frozenset(name for name, spec in MODIFIERS.items() if spec.hollows)
 
 # ===========================================================================

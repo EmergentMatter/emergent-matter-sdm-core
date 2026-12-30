@@ -107,13 +107,25 @@ def test_perforated_plate_matches_analytic():
     assert _density(_part(sdf_op("subtract", [box, holes]))) == pytest.approx(expected, rel=2e-3)
 
 
-def test_hollow_shell_measures_its_wall_against_the_solid_ball():
-    # `onion` is a porosity operator, so the walk drops it and the denominator
-    # is the ball the shell was hollowed out of.
-    r_out, wall = 5.0, 0.5
-    tree = sdf_modifier("onion", sdf_primitive("sphere", r=r_out), thickness=wall)
-    expected = (r_out**3 - (r_out - wall) ** 3) / r_out**3
+def test_hollow_shell_measures_its_wall_against_the_ball_it_encloses():
+    # `onion` puts the wall to both sides of the sphere, so the denominator is
+    # the ball out to the wall's outer side.
+    r, wall = 5.0, 0.5
+    tree = sdf_modifier("onion", sdf_primitive("sphere", r=r), thickness=wall)
+    expected = 1.0 - ((r - wall) / (r + wall)) ** 3
     assert _density(_part(tree, res=128)) == pytest.approx(expected, rel=5e-3)
+
+
+def test_the_volume_of_a_shell_counts_both_sides_of_its_wall():
+    b, wall = (4.0, 3.0, 2.0), 0.5
+    tree = sdf_modifier("onion", sdf_primitive("box", b=list(b)), thickness=wall)
+    # The default grid: its cells are too coarse for a wall of 0.5, and fine for one of 1.
+    volume = float(compile_expr(expr_metric("volume"), _part(tree, res=64))(jnp.zeros(0)))
+    faces = 8.0 * (b[0] * b[1] + b[1] * b[2] + b[2] * b[0])
+    edges, corners = 2.0 * math.pi * sum(b), 4.0 * math.pi / 3.0
+    outer = 8.0 * math.prod(b) + faces * wall + edges * wall**2 + corners * wall**3
+    inner = 8.0 * math.prod(x - wall for x in b)
+    assert volume == pytest.approx(outer - inner, rel=2e-3)
 
 
 def test_lattice_clipped_to_a_sphere_reports_the_lattices_own_fill_fraction():
@@ -167,6 +179,28 @@ def test_a_shaping_cut_does_not_truncate_the_denominator():
     v_cap = math.pi * h_cap**2 * (3 * r - h_cap) / 3.0
     v_ball = 4.0 / 3.0 * math.pi * r**3
     assert _density(_part(tree, res=128)) == pytest.approx((v_ball - v_cap) / v_ball, rel=5e-3)
+
+
+_BELLOWS = sdf_primitive("bellows", outer_r=6.0, inner_r=4.0, period=3.0, n_periods=3)
+_SHRUNK = sdf_modifier("round", sdf_primitive("box", b=[2.0, 2.0, 2.0]), r=-1.0)
+
+
+@pytest.mark.parametrize(
+    ("child", "metric"),
+    [(_BELLOWS, "volume"), (_SHRUNK, "relative_density")],
+    ids=["past-its-envelope", "short-of-its-envelope"],
+)
+def test_a_rounded_row_of_copies_is_sampled_whole(child, metric):
+    """A plain box stands in for the row in its envelope. A round adds more to the copies than
+    to that box, or less, so the sampling box has to hold both."""
+    row = sdf_transform("repeat_finite", child, c=20.0, l=[1.0, 0.0, 0.0])
+    tree = sdf_modifier("round", row, r=2.0)
+    wide = [[-40.0, -15.0, -10.0], [40.0, 15.0, 10.0]]
+    sampled, whole = (
+        float(compile_expr(expr_metric(metric), part)(jnp.zeros(0)))
+        for part in (_part(tree), _part(tree, bbox=wide))
+    )
+    assert sampled == pytest.approx(whole, rel=0.02)
 
 
 # ---------------------------------------------------------------------------

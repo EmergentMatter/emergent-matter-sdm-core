@@ -101,6 +101,11 @@ at the top of this README), `examples/preview_example.py` for an interactive
 PyVista preview, and `examples/export_example.py` for a manufacturing-fidelity
 mesh export.
 
+In a program with threads, import what they use before they start, for example
+`import software_defined_matter.objectives, software_defined_matter.sdf, software_defined_matter.validity`.
+The package itself loads little: its functions import the rest, and JAX, when
+they are called, and two first calls at once can fail with a `_DeadlockError`.
+
 ## What this library provides
 
 - **A versioned `.sdm` format with a real wire contract.** A document's

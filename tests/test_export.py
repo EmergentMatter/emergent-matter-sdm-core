@@ -13,8 +13,6 @@ import re
 import numpy as np
 import pytest
 
-from software_defined_matter.dsl.expr import expr_param, expr_unop
-
 trimesh = pytest.importorskip("trimesh")
 pytest.importorskip("skimage")
 
@@ -24,6 +22,7 @@ pytest.importorskip("skimage")
 from software_defined_matter import (  # noqa: E402
     MaterialRegion,
     Part,
+    make_param_ref,
     sdf_2d_to_3d,
     sdf_primitive,
     sdf_transform,
@@ -228,23 +227,20 @@ def test_export_explicit_chunk_size_overrides_tree_sizing(tmp_path, monkeypatch)
 
 
 def test_unresolvable_bbox_fails_loud(tmp_path):
-    """Param-dependent rotation is analytically unsupported; without metadata
-    bbox the export path must fail loud rather than silently fabricate a
+    """A mirror plane that a param places is analytically unsupported; without
+    metadata bbox the export path must fail loud rather than silently fabricate a
     domain.
     """
     from software_defined_matter import Param
     from software_defined_matter.grid_sampling import BBoxResolutionError
 
+    mirrored = sdf_transform(
+        "mirror", sdf_primitive("sphere", r=2.0), n=[1.0, 0.0, 0.0], o=[make_param_ref("x"), 0, 0]
+    )
     part = Part(
         name="r",
-        params={"theta": Param("theta", 0.5, free=False, unit="rad")},
-        materials=[
-            MaterialRegion(
-                material_id=1,
-                name="M",
-                sdf_tree=sdf_primitive("sphere", r=expr_unop("exp", expr_param("theta"))),
-            )
-        ],
+        params={"x": Param("x", 0.5, free=False, unit="mm")},
+        materials=[MaterialRegion(material_id=1, name="M", sdf_tree=mirrored)],
     )
     with pytest.raises(BBoxResolutionError):
         export_part(part, tmp_path, voxel_size=0.5)
