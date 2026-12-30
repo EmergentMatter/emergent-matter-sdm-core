@@ -413,6 +413,24 @@ def test_a_round_grows_the_box_that_a_kind_returns():
     assert infer_sdf_bbox(tree, _part(tree)) == ((-2.5,) * 3, (2.5,) * 3)
 
 
+def test_a_kind_that_rises_slower_than_the_distance_says_how_far_out_it_reads():
+    """This one reads a fifth of the distance, so half a millimetre of round reaches five times
+    as far."""
+
+    def compile_fifth(node, ctx):
+        block = _compile(node, ctx)
+        return lambda p, free_vec: 0.2 * block(p, free_vec)
+
+    def bbox(node, ctx):
+        half = node["payload"]["half"] + 5.0 * ctx.level
+        return ((-half,) * 3, (half,) * 3)
+
+    extensions.register_extension(_spec(compile=compile_fifth, bbox=bbox))
+    tree = sdf_modifier("round", _node(half=2.0), r=0.5)
+    assert _at(tree, (4.4, 0.0, 0.0)) < 0.0
+    assert infer_sdf_bbox(tree, _part(tree)) == ((-4.5,) * 3, (4.5,) * 3)
+
+
 def test_a_round_grows_the_box_of_the_fallback_that_stands_in():
     tree = sdf_modifier("round", _node(fallback_half=1.0), r=0.5)
     assert infer_sdf_bbox(tree, _part(tree)) == ((-1.5,) * 3, (1.5,) * 3)
