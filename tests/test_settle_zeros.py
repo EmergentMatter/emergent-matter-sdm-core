@@ -131,14 +131,59 @@ def test_a_field_with_a_weak_slope_keeps_its_shared_faces_inside():
     assert _is_inside(lambda p: 0.1 * eight(p), [(0.0, 1.0, 1.0), (4.0, 1.0, 1.0)]).all()
 
 
+@pytest.mark.parametrize("name", _ZEROS, ids=lambda name: name.replace(" ", "-"))
+@pytest.mark.parametrize("away", [0.0, 100.3, 1000.7])
+def test_a_stretched_solid_has_the_sides_of_the_plain_one(name, away):
+    """Along the stretch the field rises by a tenth, so a hair may not clear the band."""
+    tree, point, inside = _ZEROS[name]
+    stretch = [10.0, 10.0, 1.0]
+    moved = [away, -away, away]
+    field = _field(
+        sdf_transform("translate", sdf_transform("scale_axis", tree, s=stretch), t=moved)
+    )
+    assert _is_inside(field, np.array(point) * stretch + moved)[0] == inside
+
+
+def test_a_field_that_is_almost_flat_keeps_its_sides():
+    """Rounding is as much smaller as the field is flatter, so its sides can still be read."""
+    eight, window = _field(_EIGHT), _field(_WINDOW)
+    shared, outer, film = (0.0, 1.0, 1.0), (4.0, 1.0, 1.0), (-1.0, 1.0, -2.0)
+    assert _is_inside(lambda p: 1e-7 * eight(p), [shared, outer]).all()
+    assert not _is_inside(lambda p: 1e-7 * window(p), [film]).any()
+
+
+def test_a_face_that_is_steep_on_one_side_alone_is_looked_at_from_farther_off():
+    """Outside it rises as the distance does, and inside by a thousandth of that."""
+
+    def one_sided(p):
+        x = np.asarray(p)[:, 0]
+        return np.where(x > 0.0, x, 1e-3 * x)
+
+    assert _is_inside(one_sided, [(0.0, 0.0, 0.0)], band=1e-5)[0]
+
+
+def test_a_point_that_reads_outside_by_itself_is_outside():
+    """It lies a little off the face of a stretched solid, near enough for a look to reach in."""
+    assert not _is_inside(lambda p: 0.05 * np.asarray(p)[:, 2], [(0.0, 0.0, 2.6e-4)], band=1e-4)[0]
+
+
+def test_a_field_without_any_slope_counts_as_inside():
+    assert _is_inside(lambda p: np.zeros(len(p)), [(0.0, 0.0, 0.0)]).all()
+
+
 # ---------------------------------------------------------------------------
 # However a face is turned, and however its two sides are rounded
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("apart", [-0.5, 0.0, 0.5], ids=["overlapping", "meeting", "apart"])
+@pytest.mark.parametrize(
+    "apart",
+    [-4.0, -0.5, 0.0, 0.5, 4.0],
+    ids=["overlapping-by-four", "overlapping", "meeting", "apart", "apart-by-four"],
+)
 def test_a_film_stays_open_and_a_seam_shut_for_any_turn(apart):
-    """The two faces come from different sums, so they lie up to a rounding step apart."""
+    """The two faces come from different sums, so they lie up to a rounding step apart. The
+    band leaves room for more."""
     step = apart * float(np.spacing(np.float32(9.0)))
     band = zero_band(9.0)
     at = np.zeros((1, 3))

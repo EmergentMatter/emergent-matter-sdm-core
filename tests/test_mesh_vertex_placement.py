@@ -245,6 +245,29 @@ def test_a_block_far_from_the_origin_meshes_as_one_near_it(away):
     assert found == pytest.approx([224.0, 224.0], rel=VOLUME_TOL)
 
 
+def _stretched(tree, stretch, axis, away):
+    s, t = [1.0, 1.0, 1.0], [0.0, 0.0, 0.0]
+    s[axis], t[axis] = stretch, away
+    return sdf_transform("translate", sdf_transform("scale_axis", tree, s=s), t=t)
+
+
+@pytest.mark.parametrize("voxel", [0.25, 1.0])
+@pytest.mark.parametrize("away", [0.0, 100.0, 400.0])
+@pytest.mark.parametrize("stretch", [1.0, 3.0, 20.0, 100.0])
+def test_a_stretched_block_in_two_halves_meshes_as_one_body(stretch, away, voxel):
+    """Across the shared face its field rises by one part in ``stretch``, on both sides."""
+    width = 4.0 / stretch
+    halves = [
+        _box((-width, -3.0, -3.0), (0.0, 3.0, 3.0)),
+        _box((0.0, -3.0, -3.0), (width, 3.0, 3.0)),
+    ]
+    tree = _stretched(sdf_op("union", halves), stretch, 0, away)
+    mesh = _mesh(_field(tree), (away - 6.0, -5.0, -5.0), (away + 6.0, 5.0, 5.0), voxel)
+    assert n_bodies(mesh.faces) == 1
+    assert edge_census(mesh.faces).is_closed_manifold
+    assert _volume(mesh) == pytest.approx(8.0 * 6.0 * 6.0, rel=2.0 * VOLUME_TOL)
+
+
 # ---------------------------------------------------------------------------
 # A hole drawn as cutters that touch, or that start flush with a face
 # ---------------------------------------------------------------------------
@@ -300,6 +323,24 @@ def test_a_round_hole_cut_flush_far_from_the_origin_is_open():
     assert euler_characteristic(mesh.faces) == 0
 
 
+@pytest.mark.parametrize("voxel", [0.25, 1.0])
+@pytest.mark.parametrize("away", [0.0, 100.0, 400.0])
+@pytest.mark.parametrize("stretch", [3.0, 20.0])
+def test_a_window_cut_flush_through_a_stretched_plate_is_open(stretch, away, voxel):
+    """The field over its mouths rises by one part in ``stretch`` to either side."""
+    meshes = []
+    for s in (1.0, stretch):
+        plate = _box((-4.0, -4.0, -2.0 / s), (4.0, 4.0, 2.0 / s))
+        cutter = _box((-2.0, -2.0, -2.0 / s), (2.0, 2.0, 2.0 / s))
+        tree = _stretched(sdf_op("subtract", [plate, cutter]), s, 2, away)
+        low, high = (-6.0, -6.0, away - 4.0), (6.0, 6.0, away + 4.0)
+        meshes.append(_mesh(_field(tree), low, high, voxel))
+    plain, stretched = meshes
+    assert euler_characteristic(stretched.faces) == 0
+    assert edge_census(stretched.faces).is_closed_manifold
+    assert _volume(stretched) == pytest.approx(_volume(plain), rel=2.0 * VOLUME_TOL)
+
+
 def test_two_rods_that_touch_along_a_line_keep_their_volume():
     """They hang together at the line, which has no volume."""
     rod = sdf_primitive("capped_cylinder", r=3.0, h=4.3)
@@ -327,6 +368,16 @@ def test_a_hole_whose_cutter_starts_at_the_lowest_face_is_open_in_the_file(voxel
     assert mesh.is_watertight
     assert mesh.euler_number == 0
     assert mesh.volume == pytest.approx(6.0 * (20.0 * 16.0 - 7.0 * 6.0), rel=0.02)
+
+
+@pytest.mark.parametrize("middles", [(-5.0, 5.0), (95.0, 105.0)], ids=["at-home", "moved"])
+def test_two_stretched_boxes_that_touch_export_as_one_body(middles, tmp_path):
+    thin = sdf_transform("scale_axis", sdf_primitive("box", b=[0.25, 4.0, 4.0]), s=[20.0, 1.0, 1.0])
+    boxes = [sdf_transform("translate", thin, t=[x, 0.0, 0.0]) for x in middles]
+    path = export_part(_part(sdf_op("union", boxes)), tmp_path, voxel_size=VOXEL, stamp=False)[0]
+    mesh = trimesh.load(str(path))
+    assert len(mesh.split(only_watertight=False)) == 1
+    assert mesh.is_watertight
 
 
 def test_the_exported_file_holds_the_block_whole(tmp_path):

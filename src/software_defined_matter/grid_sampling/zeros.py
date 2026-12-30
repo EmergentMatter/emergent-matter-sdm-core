@@ -57,6 +57,12 @@ def settle_zeros(
     hair is a thousandth of ``spacing``, or more where float32 needs it. A gap or a
     wall thinner than that disappears where it holds a sample.
 
+    A look says something once it differs from ``level`` by more than rounding does.
+    That is measured by how fast the field changes there, since a stretched solid has one
+    that hardly changes across its faces. A point is outside only if some look read
+    outside. Where a line did so at one end alone and its other end says nothing, the
+    point is looked at again from eight times as far, up to a tenth of ``spacing``.
+
     Two bodies that only touch hang together at the points where they do.
 
     Args:
@@ -76,19 +82,36 @@ def settle_zeros(
     if band is None:
         band = zero_band(max(abs(level), float(np.abs(points).max(initial=0.0))))
     left = np.flatnonzero(np.abs(settled - level) < band)  # none a second time
-    settled[left] = level + band
+    own = settled[left].astype(float) - level
+    settled[left] = level - band
     # Clear of the band even for a plane that the line runs close to.
     hair = max(1e-3 * spacing, 8.0 * band)
-    for octant in _OCTANTS:
-        if not len(left):
-            break
-        way = hair * _BESIDE * octant
-        looks = np.asarray(field(np.concatenate([points[left] + way, points[left] - way])))
-        # Below the band and not only below the level. The two faces of a film can come
-        # from different sums, and then a look may read a rounding step below it.
-        inside = (looks.reshape(2, -1) < level - band).any(axis=0)
+    while len(left):
+        looks = np.full((len(_OCTANTS), 2, len(left)), np.nan)
+        ask = np.arange(len(left))
+        for line, octant in zip(looks, _OCTANTS, strict=True):
+            if not len(ask):
+                break
+            way, at = hair * _BESIDE * octant, points[left[ask]]
+            read = np.asarray(field(np.concatenate([at + way, at - way])))
+            line[:, ask] = read.reshape(2, -1) - level
+            ask = ask[line[:, ask].min(axis=0) >= -band]
+        # Rounding moves a value by the band at most, and by less where the field changes
+        # less. The steepest line leads off a plane by a third of the hair or more.
+        steepest = np.nanmax(np.abs(looks - own), axis=(0, 1)) / hair
+        noise = band * np.minimum(1.0, 3.0 * steepest)
+        above = looks > noise
+        outside = (own > noise) | above.any(axis=(0, 1))
+        inside = (own <= noise) & (np.fmin(own, np.nanmin(looks, axis=(0, 1))) < -noise)
+        settled[left[outside]] = level + band
         settled[left[inside]] = level - band
-        left = left[~inside]
+        # A line that reads outside at one end alone says nothing of its other end.
+        half_read = (above.any(axis=1) & ~above.all(axis=1)).any(axis=0)
+        again = half_read & ~inside & (own <= noise)
+        left, own = left[again], own[again]
+        if hair >= 0.1 * spacing:
+            break
+        hair = min(8.0 * hair, 0.1 * spacing)
     return settled
 
 
