@@ -171,9 +171,12 @@ class MaterialPartitionEval:
 
         Eligibility reads the float64 field values as computed. Where two regions share a face,
         roundoff can leave both fields just above zero at a point on it, and that point reads
-        ``OUTSIDE`` although it is not outside the part. A consumer that assigns materials to cells
-        should read owners at points inside the cells, not at the nodes or face points of a mesh
-        fitted to the regions' boundaries, or state its own policy for such points.
+        ``OUTSIDE`` although it is not outside the part. The opposite happens over the mouth of a
+        hole whose cutter starts flush with a face: the field is exactly zero there, so that film
+        has an owner, although a point to either side of it reads ``OUTSIDE``. A consumer that
+        assigns materials to cells should read owners at points inside the cells, not at the nodes
+        or face points of a mesh fitted to the regions' boundaries, or state its own policy for
+        such points.
 
         Raises:
             TypeError: as :meth:`fields`.
@@ -255,7 +258,7 @@ class MaterialPartitionEval:
 
             def one(point: Any) -> Any:
                 return jax.lax.cond(
-                    jnp.all(jnp.isfinite(point)) & valid,
+                    jnp.all(jnp.isfinite(point)),
                     evaluate,
                     lambda _: jnp.zeros((len(self._regions),), dtype=jnp.float64),
                     (point, vector),
@@ -264,9 +267,13 @@ class MaterialPartitionEval:
             result = jax.lax.map(one, batch.reshape((-1, 3)))
             return jnp.moveaxis(result, -1, 0).reshape((len(self._regions),) + batch.shape[:-1])
 
+        # An invalid vector is replaced by the initial one, so that a batch of vectors leaves
+        # the condition a single one: under vmap a batched condition runs both its branches.
+        vector = jnp.where(valid, free_vec, self._initial)
         derivative_values = jax.lax.cond(
-            jnp.all(jnp.isfinite(points)) & valid, evaluate, guarded, (points, free_vec)
+            jnp.all(jnp.isfinite(points)), evaluate, guarded, (points, vector)
         )
+        derivative_values = jnp.where(valid, derivative_values, 0.0)
 
         @jax.custom_jvp
         def select_value(value: Any, derivative_value: Any) -> Any:
@@ -285,6 +292,9 @@ def compile_material_partition(part: Part) -> MaterialPartitionEval:
     The Part is deep-copied, so later edits to it never reach the query. One parameter binding
     is built from the copy and shared by every region closure, as ``compile_material_motion``
     shares one. No assembly occurrence mapping or kinematic pose is applied.
+
+    The query works in 64-bit JAX on the CPU alone. Read owners at points inside cells and not on
+    a face that regions share, where rounding decides (:meth:`MaterialPartitionEval.owner`).
 
     Raises:
         ValueError: outside 64-bit JAX on the CPU, or when the Part has no material regions.
