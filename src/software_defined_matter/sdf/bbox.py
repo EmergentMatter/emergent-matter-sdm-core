@@ -12,6 +12,7 @@ import hashlib
 import json
 import math
 from collections.abc import Iterable, Sequence
+from fractions import Fraction
 from typing import TYPE_CHECKING, Any, Literal, get_args
 
 if TYPE_CHECKING:
@@ -593,8 +594,12 @@ def _infer_transform_bbox(node: dict[str, Any], intervals: dict[str, Interval]) 
             return _swept_rotation_bbox(child_bbox, tf)
         return _interval_rotation_bbox(child_bbox, tf, a_lo, a_hi)
     if tf == "rotate_matrix":
-        matrix = _require_constant(params["R"])
-        return _rotate_matrix_bbox(child_bbox, matrix)
+        # The child is evaluated at R @ p, so the solid is the child's under the
+        # inverse of R, which is its transpose only where R is a rotation.
+        matrix = _constant_matrix(params["R"], intervals)
+        if matrix is None:
+            raise UnsupportedExprError("rotate_matrix bbox inference requires a constant 3x3 R")
+        return _map_bbox(child_bbox, _inverse_matrix(matrix))
     if tf == "canonical_sector_fold":
         # The fold makes the resulting SDF N-fold rotationally symmetric
         # about the Z axis, so the solid it represents occupies the
@@ -939,6 +944,18 @@ def _vec_intervals(value: Any, n: int, intervals: dict[str, Interval]) -> Interv
     return tuple(scalar for _ in range(n))
 
 
+def _constant_matrix(rows: Any, intervals: dict[str, Interval]) -> list[list[float]] | None:
+    """A 3x3 matrix whose entries are each one finite value over ``intervals``, else None."""
+    try:
+        entries = [[_scalar_interval(v, intervals) for v in row] for row in rows]
+    except (BBoxInferenceError, TypeError):  # an entry with no interval, or no rows of entries
+        return None
+    fixed = all(lo == hi and math.isfinite(lo) for row in entries for lo, hi in row)
+    if not fixed or [len(row) for row in entries] != [3, 3, 3]:
+        return None
+    return [[lo for lo, _hi in row] for row in entries]
+
+
 def _scalar_abs_max(value: Any, intervals: dict[str, Interval]) -> float:
     lo, hi = _scalar_interval(value, intervals)
     return max(abs(lo), abs(hi))
@@ -1081,6 +1098,8 @@ def _interval_rotation_bbox(bbox: BBox, kind: str, a_lo: float, a_hi: float) -> 
     interior extremum. Degenerates to _rotate_bbox for a point interval and
     to the swept disc for a full turn.
     """
+    if not a_hi - a_lo < 2.0 * math.pi:  # a full turn or more, unbounded ones included
+        return _swept_rotation_bbox(bbox, kind)
     g_lo, g_hi = -float(a_hi), -float(a_lo)
     axis = {"rotate_x": 0, "rotate_y": 1, "rotate_z": 2}[kind]
     ui, vi = {"rotate_x": (1, 2), "rotate_y": (2, 0), "rotate_z": (0, 1)}[kind]
@@ -1125,37 +1144,52 @@ def _swept_rotation_bbox(bbox: BBox, kind: str) -> BBox:
 
 
 def _rotate_bbox(bbox: BBox, kind: str, angle: float) -> BBox:
+    # ``angle`` turns the query point, so the solid turns by ``-angle``.
     c = math.cos(float(angle))
-    s = math.sin(float(angle))
+    s = -math.sin(float(angle))
     if kind == "rotate_x":
         mat = ((1.0, 0.0, 0.0), (0.0, c, -s), (0.0, s, c))
     elif kind == "rotate_y":
         mat = ((c, 0.0, s), (0.0, 1.0, 0.0), (-s, 0.0, c))
     else:
         mat = ((c, -s, 0.0), (s, c, 0.0), (0.0, 0.0, 1.0))
-    return _rotate_matrix_bbox(bbox, mat)
+    return _map_bbox(bbox, mat)
 
 
-def _rotate_matrix_bbox(bbox: BBox, matrix: Sequence[Sequence[float]]) -> BBox:
-    """Envelope of the child bbox under the DSL's rotation convention.
+def _map_bbox(bbox: BBox, m: Sequence[Sequence[float]]) -> BBox:
+    """Box of the points ``m @ x`` for ``x`` in ``bbox``.
 
-    ``matrix`` is the QUERY rotation (``tf_rotate*`` evaluates the child at
-    ``R @ p``), so the geometry itself moves by the inverse ``R^T``: the
-    corners must be transformed by the TRANSPOSE. Applying ``R`` directly
-    mirrors the box for asymmetric children (caught when AABB-pruned union
-    folds used per-component boxes: a ``rotate_x(-π/2)``-wrapped plate
-    got a z-negated box and was pruned out of the viewport).
+    The coordinates of ``x`` vary independently over a box, so each output
+    coordinate ranges over the sum of its terms' ranges. A corner attains it.
     """
-    if len(matrix) != 3 or any(len(row) != 3 for row in matrix):
-        raise UnsupportedExprError("rotate_matrix expects a 3x3 constant matrix")
-    corners = _bbox_corners(bbox)
-    rotated = []
-    for x, y, z in corners:
-        rx = matrix[0][0] * x + matrix[1][0] * y + matrix[2][0] * z
-        ry = matrix[0][1] * x + matrix[1][1] * y + matrix[2][1] * z
-        rz = matrix[0][2] * x + matrix[1][2] * y + matrix[2][2] * z
-        rotated.append((float(rx), float(ry), float(rz)))
-    return _points_to_bbox(rotated)
+    lo, hi = bbox
+    terms = [
+        # A zero entry adds nothing, even over an infinite side, where 0 * inf is NaN.
+        [sorted((a * lo[j], a * hi[j])) if a else [0.0, 0.0] for j, a in enumerate(row)]
+        for row in m
+    ]
+    return (
+        _vec3(x[0] + y[0] + z[0] for x, y, z in terms),
+        _vec3(x[1] + y[1] + z[1] for x, y, z in terms),
+    )
+
+
+def _inverse_matrix(m: Sequence[Sequence[float]]) -> list[list[float]]:
+    """Inverse of a 3x3 matrix, by cofactors in exact rational arithmetic.
+
+    In floating point the determinant of a singular matrix can round to a small
+    nonzero number, which would give its unbounded solid a finite box.
+    """
+    (a, b, c), (d, e, f), (g, h, i) = ([Fraction(v) for v in row] for row in m)
+    adjugate = [
+        [e * i - f * h, c * h - b * i, b * f - c * e],
+        [f * g - d * i, a * i - c * g, c * d - a * f],
+        [d * h - e * g, b * g - a * h, a * e - b * d],
+    ]
+    det = a * adjugate[0][0] + b * adjugate[1][0] + c * adjugate[2][0]
+    if det == 0:
+        raise UnsupportedSDFNodeError("Singular rotate_matrix; unsupported for bbox inference")
+    return [[float(v / det) for v in row] for row in adjugate]
 
 
 def _mirror_bbox(bbox: BBox, n: Sequence[float], o: Sequence[float]) -> BBox:
