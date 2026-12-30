@@ -34,6 +34,7 @@ import os
 os.environ.setdefault("XLA_PYTHON_CLIENT_PREALLOCATE", "false")
 
 from contextlib import nullcontext
+from functools import partial
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -46,6 +47,7 @@ from software_defined_matter.grid_sampling import (
     eval_chunked,
     make_grid,
     resolve_bbox,
+    settle_zeros,
 )
 
 if TYPE_CHECKING:
@@ -188,7 +190,10 @@ def preview_part(
             padded = bbox.padded(v)
             points, shape = make_grid(padded, v)
             sdf_fn = bind_sdf(region.sdf_tree, part)
-            grid = eval_chunked(sdf_fn, points, chunk_for_tree(region.sdf_tree)).reshape(shape)
+            field = partial(eval_chunked, sdf_fn, chunk_size=chunk_for_tree(region.sdf_tree))
+            # The contour takes a sample of zero for outside, and would cut a
+            # solid drawn as touching pieces along each face they share.
+            grid = settle_zeros(field(points), points, field, v).reshape(shape)
 
             image = pv.ImageData(dimensions=shape)
             image.origin = tuple(float(x) for x in padded.min_pt)

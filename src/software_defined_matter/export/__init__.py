@@ -2,7 +2,8 @@
 
 One mesh file per :class:`~software_defined_matter.model.MaterialRegion`,
 extracted with scikit-image marching cubes on the shared ``np.arange``
-voxel grid and cleaned/written via trimesh. ``voxel_size`` (mm) is the
+voxel grid, each vertex placed where the field itself crosses zero, and
+cleaned/written via trimesh. ``voxel_size`` (mm) is the
 primary fidelity knob: it ties the mesh to the physical AM process, not an
 abstract sample count. Pass ``decimate=DecimateConfig(...)`` for optional
 manifold-safe quadric reduction after cleanup.
@@ -28,7 +29,7 @@ from __future__ import annotations
 import logging
 import re
 from datetime import datetime
-from functools import reduce
+from functools import partial, reduce
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -206,41 +207,29 @@ def export_part(
 
     # Bind every material's SDF once; reused across the overlap subtraction.
     bound = [bind_sdf(m.sdf_tree, part) for m in part.materials]
+    chunk_sizes = [
+        chunk_for_tree(m.sdf_tree) if chunk_size is None else chunk_size for m in part.materials
+    ]
 
-    # Keep the caller's override separate: the loop rebinds `chunk_size`
-    # per material.
-    chunk_size_override = chunk_size
+    def sample(i: int, points: np.ndarray) -> np.ndarray:
+        """The field material ``i`` is meshed from, at ``points``."""
+        d = eval_chunked(bound[i], points, chunk_sizes[i])
+        if resolve_overlaps:
+            # Iterated op_subtract(d, d_j) == subtract the union of later
+            # regions: max(d, -d_a, -d_b, ...) = max(d, -min(d_a, d_b, ...)).
+            for j in range(i + 1, len(bound)):
+                d = np.maximum(d, -eval_chunked(bound[j], points, chunk_sizes[j]))
+        return d
 
     for i, region in enumerate(part.materials):
         bbox = material_bbox(region, part)
         padded = bbox.padded(voxel_size * 2)
         points, shape = make_grid(padded, voxel_size)
-
-        chunk_size = (
-            chunk_size_override
-            if chunk_size_override is not None
-            else chunk_for_tree(region.sdf_tree)
-        )
-        d = eval_chunked(bound[i], points, chunk_size)
-
-        if resolve_overlaps:
-            # Iterated op_subtract(d, d_j) == subtract the union of later
-            # regions: max(d, -d_a, -d_b, ...) = max(d, -min(d_a, d_b, ...)).
-            for j in range(i + 1, len(part.materials)):
-                chunk_size_j = (
-                    chunk_size_override
-                    if chunk_size_override is not None
-                    else chunk_for_tree(part.materials[j].sdf_tree)
-                )
-                d_later = eval_chunked(bound[j], points, chunk_size_j)
-                d = np.maximum(d, -d_later)
-
-        grid = d.reshape(shape)
-        origin = padded.min_pt
+        grid = sample(i, points).reshape(shape)
 
         ctx = f"material {region.name!r} (id={region.material_id})"
         try:
-            mesh = extract_mesh(grid, origin, voxel_size)
+            mesh = extract_mesh(grid, padded.min_pt, voxel_size, field=partial(sample, i))
         except MeshExtractionError as exc:
             raise MeshExtractionError(
                 f"{ctx}: {exc}. The material may be empty within its bbox or "
@@ -254,7 +243,7 @@ def export_part(
             eff = _effective_closure(bound, i, resolve_overlaps)
             # eff is the overlap-resolved field, so its true width is the max
             # over the involved trees; material i's slice approximates it.
-            mesh = decimate_mesh(mesh, eff, decimate, chunk_size=chunk_size)
+            mesh = decimate_mesh(mesh, eff, decimate, chunk_size=chunk_sizes[i])
             validate_mesh(mesh, context=f"post-decimate {ctx}")
 
         path = out_dir / (f"{part_slug}_{_slug(region.name)}{stamp_suffix}.{fmt.lower()}")

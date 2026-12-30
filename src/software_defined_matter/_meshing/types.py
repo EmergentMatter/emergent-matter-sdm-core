@@ -54,12 +54,14 @@ class MarchingCubesConfig:
     """Controls the default polygoniser (``method="marching_cubes"``)."""
 
     #: Nudge grid samples that sit exactly on the isosurface (``sdf = 0``, or
-    #: whatever ``iso_level`` the caller passed) to the exterior side before
-    #: contouring. A sample of exactly the iso-level makes marching cubes place
+    #: whatever ``iso_level`` the caller passed) off it before contouring: to
+    #: their own side where the mesher has the field to ask, else to the
+    #: interior. A sample of exactly the iso-level makes marching cubes place
     #: a crossing at a grid corner, which emits zero-area triangles and leaves
     #: the welded mesh non-manifold; a planar CSG face landing on the grid does
-    #: this on hundreds of corners at once. The nudge is about 1e-6 mm, far
-    #: less than the voxel already moves the surface.
+    #: this on hundreds of corners at once. The nudge is some rounding steps of
+    #: the part's largest coordinate, far less than the voxel already moves the
+    #: surface.
     snap_iso_degeneracies: bool = True
 
 

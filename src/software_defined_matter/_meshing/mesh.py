@@ -16,6 +16,11 @@ that lands exactly on the isosurface makes it place a crossing at a grid
 corner, which produces zero-area triangles and, once those are dropped, holes.
 :func:`snap_iso_degeneracies` removes that case and runs by default.
 
+Marching cubes also takes a crossing's place from the two samples at the ends
+of its grid edge. Given the field itself, :func:`extract_mesh` looks for the
+crossing along the edge instead, and asks the field which side of the surface
+a sample of zero is on.
+
 ``scikit-image`` and ``trimesh`` are optional dependencies (the ``[export]``
 extra). They are imported lazily so importing ``_meshing`` without ``.mesh``
 never pulls them in; calling any function here without them raises a clear
@@ -26,6 +31,7 @@ from __future__ import annotations
 
 import logging
 import os
+from collections.abc import Callable
 
 import numpy as np
 
@@ -35,6 +41,7 @@ from software_defined_matter._meshing.types import (
     MeshCleanupConfig,
     MeshData,
 )
+from software_defined_matter.grid_sampling.zeros import settle_zeros, zero_band
 
 logger = logging.getLogger(__name__)
 
@@ -76,8 +83,13 @@ class MeshExtractionError(Exception):
 # Extraction
 # ---------------------------------------------------------------------------
 
+#: Farthest a placed vertex sits from the field's crossing, in voxels.
+_PLACEMENT_TOL = 1e-3
+#: Halvings that take a whole grid edge to within ``_PLACEMENT_TOL``.
+_HALVINGS = 10
 
-def snap_iso_degeneracies(grid: np.ndarray, iso_level: float) -> int:
+
+def snap_iso_degeneracies(grid: np.ndarray, iso_level: float, extent: float = 0.0) -> int:
     """Move samples sitting on the isosurface to the interior side.
 
     A sample of exactly ``iso_level`` is neither inside nor outside, and
@@ -104,21 +116,96 @@ def snap_iso_degeneracies(grid: np.ndarray, iso_level: float) -> int:
     direction is not merely a convention: pushing those samples outward erodes
     every face that lands on the grid, and on the blob at voxel 0.5 it cost
     2.6% of the volume (129.38 mm^3 against a Monte Carlo value of
-    132.84 +/- 0.46), while snapping inward gives 132.50.
+    132.84 +/- 0.46), while snapping inward gives 132.50. It is wrong for one
+    kind of sample, on a film across a hole. The samples cannot tell. The field
+    can: see :func:`~software_defined_matter.grid_sampling.zeros.settle_zeros`,
+    which :func:`extract_mesh` uses instead when it has one.
 
-    ``epsilon`` is ``max(1e-6, 8 * spacing(iso))`` in float32: large enough to
+    ``epsilon`` is
+    :func:`~software_defined_matter.grid_sampling.zeros.zero_band` for
+    ``extent``, the largest coordinate the grid reaches: large enough to
     survive the cast and to keep the crossing clear of trimesh's vertex merge
-    tolerance, and far below the accuracy the voxel size already sets.
+    tolerance, and far below the accuracy the voxel size already sets. Without
+    the extent, two crossings 1e-6 mm off one node 100 mm from the origin
+    round to the same vertex, which cleanup then welds.
 
     Mutates ``grid`` in place and returns how many samples were moved.
     """
     iso32 = np.float32(iso_level)
-    epsilon = np.float32(max(1e-6, 8.0 * float(np.spacing(np.float32(abs(iso_level))))))
+    epsilon = np.float32(zero_band(max(abs(iso_level), extent)))
     degenerate = np.abs(grid - iso32) <= epsilon
     n_degenerate = int(degenerate.sum())
     if n_degenerate:
         grid[degenerate] = iso32 - epsilon
     return n_degenerate
+
+
+def _place_vertices(
+    verts: np.ndarray,
+    samples: np.ndarray,
+    origin: np.ndarray,
+    voxel_size: float,
+    iso_level: float,
+    epsilon: float,
+    field: Callable[[np.ndarray], np.ndarray],
+) -> np.ndarray:
+    """Move each vertex along its grid edge to where ``field`` changes side.
+
+    Two samples give a crossing its place only while both measure to the face
+    that the edge crosses. In a wall under two voxels thick, or next to a face
+    that two touching pieces of a solid share, one of them measures to
+    something nearer, and the vertex lands up to a voxel too deep.
+
+    The samples' place is corrected once by the field's value there, and stands
+    if the field changes side within ``_PLACEMENT_TOL`` of it. The rest are
+    found by halving their edges. Only sides decide, never distances, so a
+    field that is no true distance is placed just as well.
+
+    ``verts`` are measured from ``origin``. A vertex inside a cell, which
+    marching cubes adds to an ambiguous one, stays where it is.
+    """
+    steps = verts / voxel_size
+    nearest = np.round(steps)
+    # The one coordinate that is no whole step names the edge. The snap keeps
+    # every crossing off its node by more than skimage's float32 rounding.
+    along = np.abs(steps - nearest) > 1e-9
+    on_edge = np.flatnonzero(along.sum(axis=1) == 1)
+    along = along[on_edge]
+    low = np.where(along, np.floor(steps[on_edge]), nearest[on_edge]).astype(int)
+    low_value = samples[tuple(low.T)].astype(float)
+    drop = low_value - samples[tuple((low + along).T)].astype(float)
+    low_side = low_value < iso_level
+
+    def look(at: np.ndarray, edges: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        points = origin + voxel_size * (low[edges] + at[:, None] * along[edges])
+        return np.asarray(field(points), dtype=float), points
+
+    def is_low_side(at: np.ndarray, edges: np.ndarray) -> np.ndarray:
+        values = settle_zeros(*look(at, edges), field, voxel_size, level=iso_level, band=epsilon)
+        return (values < iso_level) == low_side[edges]
+
+    every = np.arange(len(low))
+    place = np.clip((low_value - iso_level) / drop, 0.0, 1.0)
+    place = np.clip(place + (look(place, every)[0] - iso_level) / drop, 0.0, 1.0)
+    before, after = place - _PLACEMENT_TOL, place + _PLACEMENT_TOL
+    stands = (before <= 0.0) | is_low_side(np.maximum(before, 0.0), every)
+    stands &= (after >= 1.0) | ~is_low_side(np.minimum(after, 1.0), every)
+
+    rest = np.flatnonzero(~stands)
+    if len(rest):
+        near, far = np.zeros(len(rest)), np.ones(len(rest))
+        for _ in range(_HALVINGS):
+            middle = 0.5 * (near + far)
+            same = is_low_side(middle, rest)
+            near, far = np.where(same, middle, near), np.where(same, far, middle)
+        place[rest] = 0.5 * (near + far)
+
+    # Off the node by the snap's own epsilon, or cleanup would weld the
+    # crossings around it into one and collapse their triangles.
+    clear = epsilon / voxel_size
+    placed = np.array(verts, dtype=float)
+    placed[on_edge] = voxel_size * (low + np.clip(place, clear, 1.0 - clear)[:, None] * along)
+    return placed
 
 
 def extract_mesh(
@@ -128,6 +215,7 @@ def extract_mesh(
     *,
     iso_level: float = 0.0,
     config: MarchingCubesConfig | None = None,
+    field: Callable[[np.ndarray], np.ndarray] | None = None,
 ) -> MeshData:
     """Run marching cubes on a 3D SDF grid and return a triangle mesh.
 
@@ -141,9 +229,16 @@ def extract_mesh(
         voxel_size: Grid spacing in mm. Used as the marching-cubes
             ``spacing`` so vertex coordinates land in correct world units.
         iso_level: Isosurface level (``sdf = 0`` by default).
-        config: :class:`MarchingCubesConfig`. Defaults to snapping samples
-            that sit exactly on the isosurface, see
+        config: :class:`MarchingCubesConfig`. Defaults to moving samples
+            that sit exactly on the isosurface off it, see
             :func:`snap_iso_degeneracies`.
+        field: Gives the field that ``grid`` samples at any ``(N, 3)`` points.
+            When given, each vertex goes where the field itself crosses
+            ``iso_level`` along its grid edge, and a sample on the isosurface
+            goes to its own side of it. Without a field the two samples at the
+            edge's ends decide, which thins walls under two voxels, and every
+            sample on the isosurface goes inside, which closes a hole whose
+            cutter starts flush with a face.
 
     Raises:
         MeshExtractionError: On marching-cubes failure or degenerate output.
@@ -154,9 +249,23 @@ def extract_mesh(
 
     # JAX arrays are read-only; force a writable numpy copy.
     grid_np = np.array(grid, dtype=np.float32, copy=True)
+    ox, oy, oz = float(origin[0]), float(origin[1]), float(origin[2])
+    corner = np.array([ox, oy, oz])
+    extent = float(np.abs([corner, corner + voxel_size * np.array(grid_np.shape)]).max())
 
-    if config.snap_iso_degeneracies:
-        n_snapped = snap_iso_degeneracies(grid_np, iso_level)
+    epsilon = zero_band(max(abs(iso_level), extent))
+    if config.snap_iso_degeneracies and field is not None:
+        on = np.argwhere(np.abs(grid_np - np.float32(iso_level)) < np.float32(epsilon))
+        grid_np[tuple(on.T)] = settle_zeros(
+            grid_np[tuple(on.T)],
+            corner + voxel_size * on,
+            field,
+            voxel_size,
+            level=iso_level,
+            band=epsilon,
+        )
+    elif config.snap_iso_degeneracies:
+        n_snapped = snap_iso_degeneracies(grid_np, iso_level, extent)
         if n_snapped:
             logger.info(
                 "_meshing.extract_mesh: %d sample(s) sat exactly on the "
@@ -173,7 +282,8 @@ def extract_mesh(
     except (ValueError, RuntimeError) as e:
         raise MeshExtractionError(f"Marching cubes failed: {e}") from e
 
-    ox, oy, oz = float(origin[0]), float(origin[1]), float(origin[2])
+    if field is not None:
+        verts = _place_vertices(verts, grid_np, corner, voxel_size, iso_level, epsilon, field)
     verts[:, 0] += ox
     verts[:, 1] += oy
     verts[:, 2] += oz

@@ -180,13 +180,14 @@ def _polygon_part_pair():
 
 
 def _spy_on_export_eval(monkeypatch):
+    """The slice sizes each field is evaluated in, fields in the order they are met."""
     import software_defined_matter.export as export_mod
 
-    seen: list[int] = []
+    seen: dict[object, set[int]] = {}
     real_eval = export_mod.eval_chunked
 
     def spy(sdf_fn, points, chunk_size=DEFAULT_CHUNK_SIZE):
-        seen.append(chunk_size)
+        seen.setdefault(sdf_fn, set()).add(chunk_size)
         return real_eval(sdf_fn, points, chunk_size)
 
     monkeypatch.setattr(export_mod, "eval_chunked", spy)
@@ -195,7 +196,9 @@ def _spy_on_export_eval(monkeypatch):
 
 def test_export_sizes_each_materials_slice_from_its_tree(tmp_path, monkeypatch):
     """Each material's slice comes from its own tree: the polygon material
-    gets a smaller slice than the analytic one, not a shared constant.
+    gets a smaller slice than the analytic one, not a shared constant. That
+    holds for its grid, for its subtraction from the material before it, and
+    for the points that place the vertices.
 
     The budget is patched down so a 32-gon lands on a chunk size that is
     neither DEFAULT_CHUNK_SIZE nor MAX_CHUNK_SIZE with trivial memory use.
@@ -208,14 +211,9 @@ def test_export_sizes_each_materials_slice_from_its_tree(tmp_path, monkeypatch):
 
     export_part(part, tmp_path, voxel_size=0.5, fmt="stl", stamp=False)
 
-    # resolve_overlaps=True: material A evaluates A then B (subtraction),
-    # material B evaluates B again.
-    assert seen == [
-        chunk_for_tree(a.sdf_tree),
-        chunk_for_tree(b.sdf_tree),
-        chunk_for_tree(b.sdf_tree),
-    ]
-    assert seen[0] != DEFAULT_CHUNK_SIZE
+    # resolve_overlaps=True: material A evaluates A then B (subtraction).
+    assert list(seen.values()) == [{chunk_for_tree(a.sdf_tree)}, {chunk_for_tree(b.sdf_tree)}]
+    assert chunk_for_tree(a.sdf_tree) not in (chunk_for_tree(b.sdf_tree), DEFAULT_CHUNK_SIZE)
 
 
 def test_export_explicit_chunk_size_overrides_tree_sizing(tmp_path, monkeypatch):
@@ -224,7 +222,32 @@ def test_export_explicit_chunk_size_overrides_tree_sizing(tmp_path, monkeypatch)
 
     export_part(part, tmp_path, voxel_size=0.5, fmt="stl", stamp=False, chunk_size=777)
 
-    assert seen == [777, 777, 777]
+    assert list(seen.values()) == [{777}, {777}]
+
+
+def test_an_export_compiles_each_materials_field_once(tmp_path, monkeypatch):
+    """Grids of different sizes, the overlap subtraction and the points that
+    place the vertices share one slice length. Compiling a deep tree takes
+    longer than sampling its grid.
+    """
+    import software_defined_matter.export as export_mod
+
+    part, _a, _b = _polygon_part_pair()
+    compiled = []
+    real_bind = export_mod.bind_sdf
+
+    def bind(tree, part):
+        field = real_bind(tree, part)
+
+        def traced(p):
+            compiled.append(tree["type"])  # runs once for each compilation, not for each call
+            return field(p)
+
+        return traced
+
+    monkeypatch.setattr(export_mod, "bind_sdf", bind)
+    export_part(part, tmp_path, voxel_size=0.5, fmt="stl", stamp=False)
+    assert len(compiled) == len(part.materials)
 
 
 def test_unresolvable_bbox_fails_loud(tmp_path):
