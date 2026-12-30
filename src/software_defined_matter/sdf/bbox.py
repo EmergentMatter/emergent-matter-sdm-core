@@ -92,8 +92,11 @@ def build_param_intervals(part: Part, *, mode: str = "bounds") -> dict[str, Inte
     if mode not in ("bounds", "values"):
         raise ValueError(f"mode must be 'bounds' or 'values', got {mode!r}")
     now = _current_intervals(part)
-    if mode == "values":
-        return now
+    return now if mode == "values" else _ranges(part, now)
+
+
+def _ranges(part: Part, now: dict[str, Interval]) -> dict[str, Interval]:
+    """Each parameter's whole range, and its value ``now`` where it has none and is not free."""
     intervals: dict[str, Interval] = {}
     for name, param in part.params.items():
         # POSE params (kinematic DOFs) are typically fixed with bounds=None,
@@ -173,7 +176,7 @@ def bbox_basis(part: Part, box: Any, *, source: BBoxSource, mode: str) -> dict[s
     """
     if source not in ("inferred", "tightened"):
         raise ValueError(f"source must be 'inferred' or 'tightened', got {source!r}")
-    fingerprint, _ = _basis_fingerprint(part, mode)
+    fingerprint = _basis_fingerprint(part, mode, build_param_intervals(part, mode=mode))
     return {"source": source, "mode": mode, "bbox": _corners(box), "fingerprint": fingerprint}
 
 
@@ -236,12 +239,11 @@ def _corners(box: Any) -> list[list[float]]:
     return [[float(v) for v in lo], [float(v) for v in hi]]
 
 
-def _basis_fingerprint(part: Part, mode: str) -> tuple[str, dict[str, Interval]]:
-    """Hash the part's envelope with the parameter intervals ``mode`` takes from it."""
+def _basis_fingerprint(part: Part, mode: str, intervals: dict[str, Interval]) -> str:
+    """Hash the part's envelope with the parameter ``intervals`` that ``mode`` takes from it."""
     envelope = part.computed_envelope()
     if envelope is None:
         raise BBoxInferenceError(f"Part {part.name!r} has no materials, so no box basis.")
-    intervals = build_param_intervals(part, mode=mode)
     payload = {
         "rules": _BOX_RULES,
         "mode": mode,
@@ -249,7 +251,7 @@ def _basis_fingerprint(part: Part, mode: str) -> tuple[str, dict[str, Interval]]
         "intervals": {name: list(interval) for name, interval in sorted(intervals.items())},
     }
     text = json.dumps(payload, sort_keys=True, separators=(",", ":"), default=_json_leaf)
-    return "sha256:" + hashlib.sha256(text.encode("utf-8")).hexdigest(), intervals
+    return "sha256:" + hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
 def _json_leaf(value: Any) -> Any:
@@ -264,9 +266,11 @@ def _json_leaf(value: Any) -> Any:
 def _basis_holds(part: Part, basis: dict[str, Any]) -> bool:
     """Whether a cache's envelope, intervals and current values still match its basis."""
     try:
-        fingerprint, intervals = _basis_fingerprint(part, basis["mode"])
+    mode = basis["mode"]
         now = _current_intervals(part)
     except (BBoxInferenceError, TypeError, ValueError):
+        intervals = now if mode == "values" else _ranges(part, now)
+        fingerprint = _basis_fingerprint(part, mode, intervals)
         return False
     if fingerprint != basis.get("fingerprint"):
         return False

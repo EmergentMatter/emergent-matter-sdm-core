@@ -326,6 +326,18 @@ def test_a_box_inferred_under_older_rules_is_set_aside(monkeypatch):
     assert stored_bbox_status(part) == "stale"
 
 
+def test_a_look_at_a_stored_box_works_the_relations_out_once(monkeypatch):
+    part = _relation_ball()
+    part.infer_bbox_from_sdf()
+    looks = []
+    worked_out = bbox_rules._current_intervals
+    monkeypatch.setattr(
+        bbox_rules, "_current_intervals", lambda part: looks.append(part) or worked_out(part)
+    )
+    assert stored_bbox_status(part) == "valid"
+    assert len(looks) == 1
+
+
 def test_metric_compilation_sets_a_stale_box_aside():
     part = _ball()
     part.infer_bbox_from_sdf()

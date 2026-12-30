@@ -1033,6 +1033,22 @@ def test_a_non_union_root_is_one_component_and_says_so_as_zero():
     assert "float sdf_scene_rcut(vec3 p, vec3 cn, float co)" in em.scene_source
 
 
+def test_the_boxes_of_all_components_rest_on_one_reading_of_the_ranges(monkeypatch):
+    """One reading each would take as long as there are components times relations."""
+    from software_defined_matter.glsl import emit
+
+    readings = []
+    read = emit.build_param_intervals
+    monkeypatch.setattr(
+        emit, "build_param_intervals", lambda part: readings.append(part) or read(part)
+    )
+    ball = sdf_primitive("sphere", r=make_param_ref("r"))
+    tree = sdf_op("union", [sdf_transform("translate", ball, t=[x, 0.0, 0.0]) for x in (0.0, 9.0)])
+    em = _emit(tree, params=[Param("r", 1.0, free=True, bounds=(0.5, 2.0), unit="mm")])
+    assert [c["bbox"][0][0] for c in em.components] == [-2.0, 7.0]
+    assert len(readings) == 1
+
+
 def test_missing_labels_fall_back_to_a_positional_name():
     em = _emit(sdf_op("union", [sdf_primitive("sphere", r=1.0), sdf_primitive("box", b=[1, 1, 1])]))
     assert _comp_labels(em) == ["component_0", "component_1"]
