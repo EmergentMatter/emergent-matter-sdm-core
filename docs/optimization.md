@@ -118,7 +118,7 @@ a discovery aid. For the current default of any of them, read
 | `bbox` | explicit `[[xlo,ylo,zlo],[xhi,yhi,zhi]]`; exact, unpadded, and takes precedence over inference, unless `bbox_basis` shows it was inferred for a part that has since changed |
 | `bbox_basis` | written beside `bbox` by `Part.infer_bbox_from_sdf`, and by `tighten_part_bbox` when it tightened inside a box derived from the part: what the box was inferred over. `{"source": "authored"}` marks a box you chose. See `sdf.bbox.stored_bbox` |
 | `metric_voxel_size` | target voxel size in mm, giving constant part sampling density |
-| `grid_resolution` | per-axis sample count, used when `metric_voxel_size` is unset |
+| `grid_resolution` | cells along the longest axis of the box, used when `metric_voxel_size` is unset. The other axes follow, since cells are cubic. A metric given its own `grid_resolution` argument uses that instead of either |
 | `metric_grid_cap` | per-axis cap on sample count, as a memory guard |
 | `metric_bbox_pad` | override the automatic `4·τ + k_smooth` pad |
 | `metric_tau` | soft-Heaviside temperature, which also drives the automatic pad |

@@ -20,6 +20,7 @@ Rules come from four places:
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
@@ -136,6 +137,17 @@ def _screw_thread(p: Mapping[str, Any]) -> list[Check]:
     ]
 
 
+def _annular_sector(p: Mapping[str, Any]) -> list[Check]:
+    # sdf_shapes.annular_sector: the angular term is the larger of the two plane distances up
+    # to pi/2 and the smaller past it. At pi the planes coincide and leave a seam through the
+    # ring, and past pi the formula describes another solid. The radial term is negative only
+    # between inner_r and outer_r.
+    return [
+        ("half_angle < pi: short of a full turn", p["half_angle"], "<", math.pi),
+        ("inner_r < outer_r: the ring has width", p["inner_r"], "<", p["outer_r"]),
+    ]
+
+
 def _all(*rules: NodeRule) -> NodeRule:
     return lambda p: [c for r in rules for c in r(p)]
 
@@ -155,6 +167,10 @@ NODE_RULES: dict[tuple[str, str], NodeRule] = {
     ("primitive", "octahedron"): positive("s"),
     ("primitive", "screw_thread"): _all(
         positive("r_root", "depth", "width", "n_turns"), _screw_thread
+    ),
+    # No rule on inner_r alone: zero or below is no bore, a solid sector out from the axis.
+    ("primitive", "annular_sector"): _all(
+        positive("outer_r", "half_angle", "height"), _annular_sector
     ),
     # No rule for the smooth ops: k <= 0 is the hard boolean (sdf_ops._blend_k and the
     # jnp.where in each op), so every k is valid.
