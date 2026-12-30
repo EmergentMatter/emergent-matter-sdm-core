@@ -786,17 +786,25 @@ def annular_sector(p, inner_r, outer_r, half_angle, height):
     """SDF for an annular sector (arc-shaped beam).
 
     Centred at origin, arc in the XY plane, extruded along Z. ``half_angle`` is
-    in radians and may exceed pi/2 (a reflex sector).
+    in radians, above 0 and below pi, and may exceed pi/2 (a reflex sector). At
+    pi the two bounding planes coincide and leave a seam through the ring, and
+    past pi the formula describes a different solid, so a ``half_angle`` of pi or
+    more violates the sector's validity rule. Build a full ring as a capped
+    cylinder with its bore subtracted.
 
     The angular bound is the distance to the two bounding half-planes, not
     ``abs(theta) - half_angle``. An angle is not a length: ``theta`` changes at
     rate ``1/r``, so the Inigo Quilez form over-reported distance by exactly ``1/inner_r``
     near the bore (measured 5.06x at ``inner_r=0.2``). Both bounding planes pass
-    through the Z axis, so their unit-normal dot products are exact distances and
-    the rate is 1.000 everywhere.
+    through the Z axis, so each unit-normal dot product is the exact distance to
+    its plane, and the rate is 1.000 everywhere.
 
     A sector up to pi/2 is the *intersection* of the two half-spaces; beyond
-    pi/2 it wraps around and becomes their *union*.
+    pi/2 it wraps around and becomes their *union*. At rate 1 the value never
+    exceeds the distance in magnitude, but it falls short of it in places. It is
+    short outside near the edges. Past pi/2 it is also short inside, more so as
+    ``half_angle`` nears pi: each bounding plane then runs on past the Z axis
+    into the material, where it is no surface, and the value can measure to it.
     """
     s_a, c_a = jnp.sin(half_angle), jnp.cos(half_angle)
     d_plane_pos = -s_a * p[..., 0] + c_a * p[..., 1]  # +half_angle boundary

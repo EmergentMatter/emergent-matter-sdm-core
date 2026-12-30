@@ -7,6 +7,8 @@ not proofs.
 
 from __future__ import annotations
 
+import math
+
 import pytest
 
 from software_defined_matter.dsl.expr import expr_metric, expr_param, sub
@@ -15,6 +17,8 @@ from software_defined_matter.validity import ValidityError, assert_valid, audit_
 
 CAVITY = "sphere.r > 0"
 WALL = "subtract.wall to children[1] > 0: outer r minus cavity r"
+SECTOR_TURN = "annular_sector.half_angle < pi: short of a full turn"
+SECTOR_WIDTH = "annular_sector.inner_r < outer_r: the ring has width"
 
 
 def _ref(name: str) -> dict:
@@ -23,6 +27,12 @@ def _ref(name: str) -> dict:
 
 def _sphere(r: object) -> dict:
     return {"type": "primitive", "kind": "sphere", "params": {"r": r}}
+
+
+def _sector(**slots: object) -> dict:
+    """A reflex annular sector, with ``slots`` replacing its params."""
+    params: dict[str, object] = {"inner_r": 1.0, "outer_r": 3.0, "half_angle": 2.5, "height": 2.0}
+    return {"type": "primitive", "kind": "annular_sector", "params": params | slots}
 
 
 def _hollow(R=(5.0, 50.0), t=(0.5, 4.0), *, b_derived=False, constraints=()) -> Part:  # noqa: N803
@@ -170,6 +180,49 @@ def test_node_rules_find_the_corner_where_a_primitive_breaks(tree, params, rule,
     result = _result(audit_part(_part(tree, **ps)), rule)
     assert result.status == "violated"
     assert result.outcome.witness == witness
+
+
+_SECTOR_UNITS = {"a": "rad", "ri": "mm"}
+
+
+@pytest.mark.parametrize(
+    ("slots", "bounds", "rule", "witness", "margin"),
+    [
+        (
+            {"half_angle": _ref("a")},
+            {"a": (-0.5, 1.0)},
+            "annular_sector.half_angle > 0",
+            {"a": -0.5},
+            -0.5,
+        ),
+        ({"half_angle": _ref("a")}, {"a": (0.5, 3.5)}, SECTOR_TURN, {"a": 3.5}, math.pi - 3.5),
+        # At pi the two bounding planes coincide and leave a seam through the ring.
+        ({"half_angle": _ref("a")}, {"a": (0.5, math.pi)}, SECTOR_TURN, {"a": math.pi}, 0.0),
+        ({"inner_r": _ref("ri")}, {"ri": (0.0, 4.0)}, SECTOR_WIDTH, {"ri": 4.0}, -1.0),
+    ],
+    ids=["half_angle below zero", "half_angle past pi", "half_angle at pi", "bore meets rim"],
+)
+def test_an_annular_sector_breaks_outside_zero_to_pi_or_when_its_ring_closes(
+    slots, bounds, rule, witness, margin
+):
+    ps = {
+        n: Param(n, (lo + hi) / 2, True, (lo, hi), _SECTOR_UNITS[n])
+        for n, (lo, hi) in bounds.items()
+    }
+    result = _result(audit_part(_part(_sector(**slots), **ps)), rule)
+    assert result.status == "violated"
+    assert result.outcome.witness == witness
+    assert result.outcome.d_witness_margin == pytest.approx(margin, abs=1e-12)
+    assert result.outcome.b_witness_certain
+
+
+def test_a_reflex_annular_sector_short_of_pi_with_no_bore_is_proven_valid():
+    # Past pi/2 the sector is reflex and still the solid its formula describes. inner_r = 0
+    # is no bore: a solid sector out from the axis.
+    a = Param("a", 2.5, True, (0.1, 3.1), "rad")
+    report = audit_part(_part(_sector(inner_r=0.0, half_angle=_ref("a")), a=a))
+    assert report.b_proven
+    assert report.covered == {"primitive:annular_sector": 1}
 
 
 @pytest.mark.parametrize(
