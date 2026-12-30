@@ -18,6 +18,7 @@ from software_defined_matter import (
     sdf_modifier,
     sdf_op,
     sdf_primitive,
+    sdf_sweep,
     sdf_transform,
 )
 from software_defined_matter.dsl import expr as dsl_expr
@@ -141,22 +142,22 @@ def test_an_angle_without_end_goes_through_a_whole_turn(op):
 
 
 @pytest.mark.parametrize(
-    ("bounds", "place"),
+    ("bounds", "place", "message"),
     [
-        ((-1.0, 1.0), expr_binop("pow", A, expr_num(-1.0))),
-        ((0.0, 1.0), expr_binop("pow", A, expr_num(-1.0))),
-        ((-1.0, 1.0), expr_binop("pow", A, expr_num(0.5))),
-        ((0.0, 1.0), expr_unop("log", A)),
-        ((0.0, 1000.0), expr_unop("exp", A)),
-        ((0.5, 1000.0), expr_binop("pow", A, expr_num(200.0))),
+        ((-1.0, 1.0), expr_binop("pow", A, expr_num(-1.0)), "Negative power over an interval"),
+        ((0.0, 1.0), expr_binop("pow", A, expr_num(-1.0)), "Negative power over an interval"),
+        ((-1.0, 1.0), expr_binop("pow", A, expr_num(0.5)), "Power requires a nonnegative base"),
+        ((0.0, 1.0), expr_unop("log", A), "log over .* is unsupported"),
+        ((0.0, 1000.0), expr_unop("exp", A), "exp over .* is unsupported"),
+        ((0.5, 1000.0), expr_binop("pow", A, expr_num(200.0)), "pow over .* is unsupported"),
     ],
     ids=["negative-power-across-zero", "negative-power-down-to-zero", "root-below-zero"]
     + ["log-down-to-zero", "exp-overflows", "power-overflows"],
 )
-def test_a_size_without_a_finite_range_has_no_box(bounds, place):
+def test_a_size_without_a_finite_range_has_no_box(bounds, place, message):
     tree = _ball_at(place)
     part = _part_with_tree(tree, {"a": Param("a", 0.5, free=True, bounds=bounds)})
-    with pytest.raises(UnsupportedExprError):
+    with pytest.raises(UnsupportedExprError, match=message):
         infer_sdf_bbox(tree, part)
 
 
@@ -433,6 +434,16 @@ def test_a_round_that_takes_material_away_leaves_the_childs_box():
     assert infer_sdf_bbox(tree, _part_with_tree(tree)) == ((-4.0, -2.0, -1.0), (4.0, 2.0, 1.0))
 
 
+def test_a_round_reaches_along_a_sweep_past_its_flat_end():
+    """The outline is rounded inwards by as much, so its own box says nothing of the end's reach."""
+    disc = sdf_modifier("round", sdf_primitive("circle_2d", r=1.0), r=-10.0)
+    sweep = sdf_sweep(disc, [[0.0, 0.0, 0.0], [5.0, 0.0, 0.0]], path_kind="polyline")
+    tree = sdf_modifier("round", sweep, r=10.0)
+    end = 5.0 + math.sqrt(10.0**2 - 9.0**2)  # on the path the outline reads 9
+    assert _reads(tree, end, 0.0, 0.0) == pytest.approx(0.0, abs=1e-5)
+    assert infer_sdf_bbox(tree, _part_with_tree(tree))[1][0] >= end
+
+
 def test_a_round_has_no_bound_where_a_radius_of_its_child_can_reach_zero():
     """Such an ellipsoid reads almost nothing far out along its longer axes."""
     flat = sdf_primitive("ellipsoid", r=[5.0, 5.0, make_param_ref("r")])
@@ -468,6 +479,19 @@ def test_a_cone_is_boxed_at_its_widest_angle():
     tree = sdf_primitive("cone", c=[0.6, make_param_ref("c")], h=4.0)
     part = _part_with_tree(tree, {"c": Param("c", 0.8, free=True, bounds=(0.4, 0.8))})
     assert infer_sdf_bbox(tree, part)[1] == pytest.approx((6.0, 6.0, 4.0), rel=1e-12)
+
+
+def test_a_cone_that_is_almost_flat_is_boxed_at_its_own_angle():
+    tree = sdf_primitive("cone", c=[1.0, 1e-9], h=1.0)
+    assert _reads(tree, 2e8, 0.0, -0.5) < 0.0
+    assert infer_sdf_bbox(tree, _part_with_tree(tree))[1] == pytest.approx((1e9, 1e9, 1.0))
+
+
+def test_a_cone_that_can_be_flat_has_no_box():
+    tree = sdf_primitive("cone", c=[1.0, make_param_ref("c")], h=1.0)
+    part = _part_with_tree(tree, {"c": Param("c", 0.5, free=True, bounds=(0.0, 0.5))})
+    with pytest.raises(UnsupportedSDFNodeError, match="cosine of a cone's angle can be 0"):
+        infer_sdf_bbox(tree, part)
 
 
 # ---------------------------------------------------------------------------

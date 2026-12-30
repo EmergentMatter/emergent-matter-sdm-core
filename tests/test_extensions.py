@@ -417,6 +417,53 @@ def test_a_round_grows_the_box_of_the_fallback_that_stands_in():
     assert infer_sdf_bbox(tree, _part(tree)) == ((-1.5,) * 3, (1.5,) * 3)
 
 
+#: Along x it reads a fifth of the distance, so what a round takes off reaches five times as far.
+GRAIN = sdf_primitive("ellipsoid", r=[10.0, 2.0, 2.0])
+
+
+def _wrapping(child, **over):
+    """A node of a kind that reads what its child reads, unless ``over`` says otherwise."""
+    kw = {
+        "compile": lambda node, ctx: ctx.compile_child(node["children"][0]),
+        "bbox": lambda node, ctx: ctx.bbox(node["children"][0]),
+        **over,
+    }
+    extensions.register_extension(_spec(**kw))
+    return {**_node(), "children": [child]}
+
+
+def test_a_round_grows_a_kind_that_wraps_a_shape_as_far_as_the_shape():
+    tree = sdf_modifier("round", _wrapping(GRAIN), r=2.0)
+    bare = sdf_modifier("round", GRAIN, r=2.0)
+    assert _at(tree, (19.9, 0.0, 0.0)) < 0.0
+    assert infer_sdf_bbox(tree, _part(tree)) == infer_sdf_bbox(bare, _part(bare))
+
+
+def test_a_kind_asks_for_the_box_of_a_shape_at_another_level():
+    """This one reads half of what its child reads, so its box asks for the child's at twice."""
+
+    def compile_half(node, ctx):
+        child = ctx.compile_child(node["children"][0])
+        return lambda p, free_vec: 0.5 * child(p, free_vec)
+
+    node = _wrapping(
+        GRAIN,
+        compile=compile_half,
+        bbox=lambda node, ctx: ctx.bbox(node["children"][0], 2.0 * ctx.level),
+    )
+    tree = sdf_modifier("round", node, r=2.0)
+    assert _at(tree, (29.9, 0.0, 0.0)) < 0.0
+    lo, hi = infer_sdf_bbox(tree, _part(tree))
+    assert (lo[0], hi[0]) == (-30.0, 30.0)
+    assert infer_sdf_bbox(node, _part(node))[1] == (10.0, 2.0, 2.0)
+
+
+def test_a_round_grows_a_2d_kind_in_its_own_plane():
+    extensions.register_extension(_spec(dim=2, bbox=lambda n, c: ((-1.0, -2.0), (3.0, 4.0))))
+    flat = bbox_mod._infer_node_bbox(_node(), {}, 0.5, dim=2)
+    assert flat == ((-1.5, -2.5, 0.0), (3.5, 4.5, 0.0))
+
+
 def test_a_2d_kind_bounds_its_share_of_an_outline():
     extensions.register_extension(_spec(dim=2, bbox=lambda n, c: ((-1.0, -2.0), (3.0, 4.0))))
     disc = sdf_primitive("circle_2d", r=2.0)

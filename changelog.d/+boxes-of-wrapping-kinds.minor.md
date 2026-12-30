@@ -1,0 +1,1 @@
+An extension that wraps another shape has a box that holds what a `round`, a shell or a blend around it adds to that shape. Its `bbox` hook runs once more for that, with the length they take off as `ctx.level`, and `ctx.bbox` and `ctx.bbox_2d` take a level.

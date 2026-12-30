@@ -370,24 +370,31 @@ def _infer_extension_bbox(
     spec = extensions.lookup(node)
     if spec is None:
         return _infer_node_bbox(node["fallback"], intervals, level, dim)
-    box = spec.bbox(
-        node,
-        extensions.BBoxContext(
-            intervals=intervals,
-            bbox=lambda tree: _infer_node_bbox(tree, intervals),
-            bbox_2d=lambda tree: _infer_outline_bbox(tree, intervals),
-            value_range=lambda value: _scalar_interval(value, intervals),
-        ),
-    )
-    lo, hi = box
-    if not all(a <= b for a, b in zip(lo, hi, strict=True)):  # false for NaN too
-        raise extensions.ExtensionError(
-            f"extension {node.get('id')!r}: bbox returned {box!r}, "
-            "which is inverted or not a number"
+
+    def box_at(asked: float) -> BBox:
+        """The extension's box, with its subtrees' boxes where they read at most ``asked``."""
+        lo, hi = box = spec.bbox(
+            node,
+            extensions.BBoxContext(
+                intervals=intervals,
+                bbox=lambda tree, level=asked: _infer_node_bbox(tree, intervals, level),
+                bbox_2d=lambda tree, level=asked: _infer_outline_bbox(tree, intervals, level),
+                value_range=lambda value: _scalar_interval(value, intervals),
+                level=asked,
+            ),
         )
-    if dim == 2:
-        lo, hi = (*lo, 0.0), (*hi, 0.0)
-    return _inflate_bbox((lo, hi), (level,) * 3)
+        if not all(a <= b for a, b in zip(lo, hi, strict=True)):  # false for NaN too
+            raise extensions.ExtensionError(
+                f"extension {node.get('id')!r}: bbox returned {box!r}, "
+                "which is inverted or not a number"
+            )
+        flat = [0.0] * (3 - dim)  # An outline's box has no third axis of its own.
+        return (_vec3(float(v) for v in (*lo, *flat)), _vec3(float(v) for v in (*hi, *flat)))
+
+    grown = _inflate_bbox(box_at(0.0), (level, level, level if dim == 3 else 0.0))
+    # A subtree's value can rise slower than the distance, and then it reads ``level`` further
+    # out than ``level``. So the extension is asked again with its subtrees' boxes there.
+    return _bbox_enclose([grown, box_at(level)]) if level else grown
 
 
 def _primitive_kwargs(node: dict[str, Any]) -> dict[str, Any]:
@@ -520,8 +527,7 @@ def _infer_solid_primitive_bbox(node: dict[str, Any], intervals: dict[str, Inter
     if kind == "cone":
         h = _scalar_abs_max(kw["h"], intervals)
         sin, cos = _vec_intervals(kw["c"], 2, intervals)
-        tan_term = _abs_max(sin) / max(_abs_min(cos), 1e-8)
-        r = abs(h * tan_term)
+        r = h * _over(_abs_max(sin), _abs_min(cos), "the cosine of a cone's angle")
         return _bbox_center_half((0.0, 0.0, 0.0), (r, r, h))
     if kind == "hex_prism":
         # ``radius`` is to the flats, which face Y. The corners lie on X.
@@ -938,8 +944,10 @@ def _infer_sweep_bbox(node: dict[str, Any], intervals: dict[str, Interval], leve
     lo = [min(iv[a][0] for iv in ivs) for a in range(3)]
     hi = [max(iv[a][1] for iv in ivs) for a in range(3)]
     (pxlo, pylo), (pxhi, pyhi) = _infer_outline_bbox(node["child"], intervals, level)
-    # At ``level`` this corner lies at least ``level`` further out, as much as a flat end can add.
-    rad = math.sqrt(max(abs(pxlo), abs(pxhi)) ** 2 + max(abs(pylo), abs(pyhi)) ** 2)
+    rad = math.hypot(max(abs(pxlo), abs(pxhi)), max(abs(pylo), abs(pyhi)))
+    if not params.get("closed") and params.get("path_kind", "bspline") != "bspline":
+        # Past the flat end of an open path a point can lie ``level`` along it as well.
+        rad = math.hypot(rad, level)
     return (_vec3(lo[a] - rad for a in range(3)), _vec3(hi[a] + rad for a in range(3)))
 
 
@@ -1151,9 +1159,7 @@ def _abs_min(interval: Interval) -> float:
 def _over(x: float, least: float, what: str) -> float:
     """``x`` over the least that ``what`` can be, which has to be more than 0."""
     if least <= 0.0:
-        raise UnsupportedSDFNodeError(
-            f"{what} can be 0, and then what a round, a shell or a blend adds has no bound"
-        )
+        raise UnsupportedSDFNodeError(f"{what} can be 0, which leaves the box without a bound")
     return x / least
 
 
