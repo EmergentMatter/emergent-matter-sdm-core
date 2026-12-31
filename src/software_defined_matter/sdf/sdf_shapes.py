@@ -238,10 +238,11 @@ def screw_thread(
     tooth-to-tooth fold leaves a C0 crease midway between teeth, ordinary for a
     repeated domain.
 
-    The flank term is divided by ``k_flank`` (see the body), so ``|grad|`` stays
-    <= 1 for positive root radius, depth, width, nonzero pitch and handedness
-    +/-1. Coarse leads pay for it by under-reporting at the flanks. The divisor
-    approaches 1 as the pitch becomes small relative to the root radius.
+    The flank term uses a tightened bore cutoff ``r_lo`` and a sign-split
+    radial envelope of constant-divisor tiers joined by unit-rate linear ramps,
+    so ``|grad|`` stays <= 1 everywhere for positive root radius, depth, width,
+    nonzero pitch, and handedness +/-1 while keeping the flank close to unit
+    rate away from the bore.
     """
     pz = p[..., 2]
     r = _length(p[..., :2])
@@ -260,31 +261,73 @@ def screw_thread(
     s = r - r_root
     half = 0.5 * width
     a = jnp.radians(0.5 * flank_deg)  # flank angle from the radial direction
+    sa = jnp.sin(a)
+    ca = jnp.cos(a)
 
-    # cos(lead) taken at the query's own radius cancels the azimuthal stretch
-    # exactly: with c = r / sqrt(r^2 + h^2), c^2 (1 + h^2 / r^2) = 1. But c
-    # varies with r, so the flank also climbs radially by cos(a) * u * dc/dr,
-    # with |u| <= |pitch| / 2 before rescaling. Also |u| c <= pi r, since
-    # c <= r / |h|. If the divided flank F/K wins over the root R-r in the
-    # bore, K >= 1 and width >= 0 imply
-    #   (1 + sin(a)) (R-r) <= cos(a) pi r.
-    # Thus it can only win for r >= r_lo below, independently of tooth depth.
-    # dc/dr decreases with r, so evaluating it at r_lo bounds the flank's
-    # radial climb everywhere it can win. The other terms are unit-rate.
-    # No radius floor is needed: pitch != 0 keeps c finite at the axis and
-    # c(0) = 0 removes the azimuth dependence there.
-    h_axial = pitch / (2.0 * jnp.pi)
-    r_lo = r_root * (1.0 + jnp.sin(a)) / (1.0 + jnp.sin(a) + jnp.pi * jnp.cos(a))
-    # |pitch| dc/dr / 2 = pi (|h| / sqrt(r_lo^2 + h^2))^3.
-    # This dimensionless form avoids a large inverse-length intermediate.
-    ratio = jnp.abs(h_axial) / jnp.sqrt(r_lo**2 + h_axial**2)
-    k_flank = jnp.maximum(
-        1.0,
-        jnp.sqrt((jnp.sin(a) + jnp.cos(a) * jnp.pi * ratio**3) ** 2 + jnp.cos(a) ** 2),
-    )
+    # cos(lead) at the query radius cancels azimuthal stretch exactly, since
+    # c^2 * (1 + h^2 / r^2) = 1 for c = r / sqrt(r^2 + h^2). Varying c with r
+    # adds cos(a) * |v| * dc/dr to the radial derivative, bounded above by
+    # cos(a) * Delta(r) where Delta(r) = pi * (|h| / sqrt(r^2 + h^2))^3.
+    #
+    # Any flank value g <= F that beats the root plane R - r inside the bore
+    # (r <= R) satisfies (1 + sin(a)) * (R - r) + cos(a) * w0 <= cos(a) * c(r) * pi * |h|.
+    # Bounding c(r) * pi * |h| by min(pi * r, pi * |h|), then refining with
+    # sqrt(r^2 + h^2) >= sqrt(r_lo^2 + h^2), yields a proven lower bound r_lo on
+    # any bore radius where the flank can win.
+    h_abs = jnp.abs(pitch) / (2.0 * jnp.pi)
+    half_pos = jnp.maximum(half, 0.0)
+    r1 = ((1.0 + sa) * r_root + ca * half_pos) / (1.0 + sa + jnp.pi * ca)
+    r2 = r_root - ca * jnp.maximum(jnp.pi * h_abs - half_pos, 0.0) / (1.0 + sa)
+    r_lo = jnp.minimum(r_root, jnp.maximum(r1, r2))
+    for _ in range(2):
+        slope = jnp.pi * h_abs / jnp.sqrt(r_lo**2 + h_abs**2)
+        r_next = ((1.0 + sa) * r_root + ca * half_pos) / (1.0 + sa + ca * slope)
+        r_lo = jnp.minimum(r_root, jnp.maximum(r_lo, r_next))
+
+    def _mk(rho):
+        ratio = h_abs / jnp.sqrt(rho**2 + h_abs**2)
+        m_val = sa + ca * jnp.pi * ratio**3
+        return m_val, jnp.maximum(1.0, jnp.sqrt(m_val**2 + ca**2))
+
+    m0, k0 = _mk(r_lo)
+    mr, kr = _mk(r_root)
+    inv_k0 = 1.0 / k0
+    inv_kr = 1.0 / kr
+
+    flank_raw = sa * s + ca * (jnp.abs(u) - half)
+    f_pos_base = flank_raw * inv_k0
+    f_neg_base = flank_raw * inv_kr
+
+    # Sign-split radial envelope of 1-Lipschitz constant-divisor tiers.
+    # For F >= 0 and any knot ri >= r_lo, hi = min(F / k(ri), F / k0 + ci * max(r - ri, 0))
+    # with ci = (m0 - m(ri)) / k0 equals F / k0 for r <= ri; for r >= ri, F / k(ri)
+    # has rate <= k(r) / k(ri) <= 1 and the ramp has radial slope <= m(ri) / k0 + ci = m0 / k0,
+    # giving |grad|^2 <= (m0^2 + cos^2(a)) / k0^2 = 1. Pointwise max over knots stays
+    # 1-Lipschitz on {F >= 0, r >= r_lo} and stays <= F < R - r on r < r_lo.
+    # For F <= 0, the flank is negative and loses to R - r > 0 everywhere inside the bore,
+    # so the base radius is r_root and c_neg = (mr + sin(a)) / kr bounds the downward ramp.
+    # Knot updates use `jnp.where` in ascending radius order to avoid multi-way 0 == 0
+    # subgradient ties on exact F == 0.
+    r_mid = 0.5 * (r_lo + r_root)
+    r_k1 = jnp.maximum(r_root, 2.5 * h_abs)
+    r_k2 = jnp.maximum(r_root, 7.0 * h_abs)
+
+    g_pos = f_pos_base
+    for ri in (r_mid, r_root, r_k1, r_k2):
+        mi, ki = _mk(ri)
+        ci = jnp.maximum(m0 - mi, 0.0) * inv_k0
+        hi = jnp.minimum(flank_raw * (1.0 / ki), f_pos_base + ci * jnp.maximum(r - ri, 0.0))
+        g_pos = jnp.where((r > ri) & (hi >= g_pos), hi, g_pos)
+
+    g_neg = f_neg_base
+    c_neg = (mr + sa) * inv_kr
+    for rj in (r_k1, r_k2):
+        _, kj = _mk(rj)
+        hj = jnp.maximum(flank_raw * (1.0 / kj), f_neg_base - c_neg * jnp.maximum(r - rj, 0.0))
+        g_neg = jnp.where((r > rj) & (hj <= g_neg), hj, g_neg)
 
     # Truncated triangle: root plane, the two symmetric flanks, crest cut.
-    flank = (jnp.sin(a) * s + jnp.cos(a) * (jnp.abs(u) - half)) / k_flank
+    flank = jnp.where(flank_raw >= 0.0, g_pos, g_neg)
     d = jnp.maximum(-s, flank)
     d = jnp.maximum(d, s - depth)
 

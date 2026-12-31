@@ -1,0 +1,1 @@
+Tighten `screw_thread` flank field magnitudes outside the bore using a tightened bore cutoff and sign-split radial envelope, preserving the zero set and unit gradient bound while removing the bore-divisor compression on coarse threads away from the root (#64).
