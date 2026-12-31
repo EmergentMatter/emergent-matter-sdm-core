@@ -84,6 +84,20 @@ def _value_schema(pspec: wire.ParamSpec) -> dict[str, Any]:
         return {"type": "array", "items": row, "minItems": 3, "maxItems": 3}
     if shape == "scalar_list":
         return {"type": "array", "items": {"$ref": "#/$defs/scalarValue"}}
+    if shape == "int_pair_list":
+        # [first, count]: a count under 2 is no curve. The bounds against the
+        # vertex count and the overlap rule need the sibling `vertices`, so
+        # sdf/validate.py enforces them.
+        pair = {
+            "type": "array",
+            "prefixItems": [
+                {"type": "integer", "minimum": 0},
+                {"type": "integer", "minimum": 2},
+            ],
+            "items": False,
+            "minItems": 2,
+        }
+        return {"type": "array", "items": pair}
     if shape == "point_list":
         point: dict[str, Any] = {"type": "array", "items": {"$ref": "#/$defs/scalarValue"}}
         if pspec.point_dim is not None:

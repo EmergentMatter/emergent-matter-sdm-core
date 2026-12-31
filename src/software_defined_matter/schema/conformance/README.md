@@ -27,6 +27,8 @@ checkout.
   `axis_warps_0.6.sdm` exercises `scale_axis` and `taper_linear` in the same version.
   `minimal_0.7.sdm` carries an `extension` node with a public fallback; any reader must
   accept it, and one that does not know the kind must use the fallback.
+  `minimal_0.8.sdm` extrudes a `polygon_2d` whose `curves` mark three consecutive edges as one
+  curve; a reader that does not use the marks ignores them.
   `assembly_mates_0.5.sdm` adds a grounded revolute mate referencing the port-bearing
   `minimal_0.5.sdm` part. It can be resolved as a complete assembly bundle.
 - `placement/` -- numerical expectations for assembly placement consumers.

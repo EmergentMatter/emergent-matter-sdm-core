@@ -557,8 +557,12 @@ def test_sdf_node_versions_match_their_schema_introduction():
                 f"{spec.name}: expected since={expected!r}, got {spec.since!r}"
             )
             for p in spec.params:
-                assert p.since == expected, (
-                    f"{spec.name}.{p.name}: expected since={expected!r}, got {p.since!r}"
+                # A param added to an older node carries the schema that added it.
+                param_expected = (
+                    "0.8" if (spec.name, p.name) == ("polygon_2d", "curves") else expected
+                )
+                assert p.since == param_expected, (
+                    f"{spec.name}.{p.name}: expected since={param_expected!r}, got {p.since!r}"
                 )
     for singleton in (wire.SWEEP, wire.LOFT):
         assert singleton.since == "0.1"

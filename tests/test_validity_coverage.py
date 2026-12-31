@@ -137,3 +137,14 @@ def test_a_node_of_a_type_with_no_rules_is_still_counted_and_descended():
     cov = number_coverage(part)
     assert cov.count("ref") == 1
     assert cov.count("magic") == 1
+
+
+def test_polygon_curve_marks_are_structure_not_magic_numbers():
+    """``curves`` lists edge indices into the outline, not dimensions."""
+    verts = [[{"$ref": "a"}, 0], [{"$ref": "a"}, {"$ref": "a"}], [0, {"$ref": "a"}], [0, 0]]
+    poly = {"type": "primitive", "kind": "polygon_2d",
+            "params": {"vertices": verts, "curves": [[1, 3], [0, 2]]}}  # fmt: skip
+    a = Param("a", 2.0, True, (1.0, 3.0), "mm")
+    report = number_coverage(Part("p", {"a": a}, [MaterialRegion(1, "body", poly)]))
+    assert not [n for n in report.numbers if ".curves" in n.path]
+    assert [n.path for n in report.magic()] == []

@@ -315,7 +315,10 @@ def _compile_primitive(node: dict[str, Any], binding: ParamBinding) -> SDFClosur
     if kind == "raster_field":
         return compile_raster_field(node)
     prim_fn = _PRIMITIVES[kind]
-    raw_kwargs = _primitive_kwargs(node)
+    # `curves` marks which edges sample one curve (see sdf/curves.py). It
+    # describes the outline for a face-labelling consumer and has no part in
+    # the distance, so it never reaches the primitive.
+    raw_kwargs = {k: v for k, v in _primitive_kwargs(node).items() if k != "curves"}
 
     def fn(p: jnp.ndarray, free_vec: jnp.ndarray) -> jnp.ndarray:
         resolved = resolve_param_kwargs(raw_kwargs, binding, free_vec)
